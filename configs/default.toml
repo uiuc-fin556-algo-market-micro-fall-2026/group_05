@@ -1,0 +1,18 @@
+# Provisional BTC/USDT architecture settings; no dataset or instrument selected.
+project_name = "FIN 556 Fall 2026 Group 5"
+data_root = "../data"
+output_root = "../outputs"
+cache_root = "../cache"
+random_seed = 5
+logging_level = "INFO"
+device = "cpu"
+decision_interval_ns = 10000000000
+episode_steps = 30
+feature_lookback = 50
+embedding_dim = 192
+# Optional verified instrument metadata must be supplied before simulation:
+# instrument = "VERIFIED_SYMBOL"
+# venue = "VERIFIED_VENUE"
+# tick_size = "0.01"
+# contract_multiplier = "1"
+# inventory_limit = "100"

@@ -1,0 +1,46 @@
+# Implementation status
+
+Phase 1 only. Updated 2026-12-08.
+
+## Implemented and tested
+
+- Installable Python >=3.11 package, standard-library-only runtime.
+- Strict validated TOML config; configurable paths, seed, logging, device request,
+  timing, feature dimensions and optional instrument/risk metadata; path overrides.
+- Immutable instrument, separate optional nanosecond clocks, trade and top-of-book
+  value types with validation. Missing aggressor/sequence/clock values remain absent.
+- Midpoint, spread, relative spread, imbalance and microprice reference calculations.
+- Read-only `doctor`, `show-config` and help CLI; configurable standard logging.
+- Synthetic pytest suite and Ruff lint/format checks. See validation.md for executed
+  checks and actual environment; do not interpret CI configuration as a successful run.
+- Makefile, bootstrap/preflight scripts and data/credential ignore safeguards.
+
+## Documented but not implemented
+
+Source adapters, normalized exchange-event contracts, book reconstruction, snapshot
+production, feature pipeline, encoder/pretraining, environment, quote lifecycle, fills,
+position/cash accounting, strategies, C-PPO, evaluation and experiment tracking.
+No empty component packages are counted as implemented features.
+CI is configured for macOS/Linux and Python 3.11–3.13; remote execution requires verification.
+
+## Pending data discovery
+
+Authorized VM paths and policies, primary exchange/instrument, historical coverage,
+database engine/schema, course parsers, protocol versions, market-by-order vs price,
+book initialization/recovery, timestamp meanings and availability, quantity/price
+scales, tick/multiplier, trade-side evidence and source completeness. All actual
+findings must be recorded privately outside GitHub.
+
+## Future research work
+
+Causal labels and splits, feature normalization/backbone training, cached embeddings,
+execution realism, reward calibration, baselines, RL training, statistical comparisons,
+sensitivity analysis, final report and presentation. No empirical result exists here.
+
+## Open questions
+
+Formal approved proposal and rubric; mandatory course tools; exact C-PPO algorithm,
+losses and code; pretrained model availability/rights; suitable independent validation;
+quote timing and fill assumptions; quantity limits, costs and liquidation treatment.
+Only four named source attachments were supplied despite the request's approximately
+23-reference estimate. No teammate implementation was provided or discarded.

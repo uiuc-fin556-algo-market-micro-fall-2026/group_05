@@ -1,0 +1,6 @@
+# Copy to configs/local.toml (ignored), then set authorized absolute paths.
+# No VM paths or instrument metadata have been verified.
+data_root = "../data"
+output_root = "../outputs"
+cache_root = "../cache"
+device = "cpu"
