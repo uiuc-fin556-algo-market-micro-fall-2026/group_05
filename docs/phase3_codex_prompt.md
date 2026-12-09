@@ -5,12 +5,12 @@ README, `AGENTS.md`, architecture, data source, research methodology, implementa
 status, validation and VM setup documents. Inspect Git state and preserve all existing
 work. Run the available checks in the active project environment.
 
-The private Phase 2 session report is stored locally outside this checkout. No actual
-data inventory was generated because the authorized root was unavailable. Locate the
-report through the owner's local handoff; do not search unrelated directories or ask an
-external AI service to inspect private contents without explicit authorization. The
-report records blockers, not source findings. Recheck local source documentation and
-permissions before implementation.
+The owner has a private Phase 2 inventory and bounded probe reports outside this
+checkout. Ask the owner to locate or provide the local handoff if it is not available in
+the active environment. Do not search unrelated directories or transmit private
+contents to an external AI service without explicit authorization. Recheck local source
+documentation and permissions before implementation. The repository contains only a
+generic streaming classic-PCAP reader; it does not contain a verified exchange decoder.
 
 Implement only adapters whose protocol version and semantics are supported by verified
 local evidence or approved course tools. Preserve distinct exchange and capture clocks

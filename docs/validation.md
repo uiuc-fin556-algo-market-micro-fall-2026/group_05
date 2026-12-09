@@ -28,12 +28,17 @@ model was tested, and no empirical experiment was run. The current types are
 provisional. Dependency ranges are bounded but not a lockfile; capture an approved
 exact environment for future experiments rather than claiming bitwise reproducibility.
 
-## Bounded Phase 2 tooling check
+## Bounded Phase 2 checks
 
 On 2026-12-09, project installation into a Python 3.10.12 virtual environment passed
-after approved network access. The `lint`, `test` (34 synthetic tests), and `doctor`
-Make targets, CLI help, and shell syntax checks passed. Ruff 0.17.6 and pytest 9.2.0 were
-used. Python 3.11–3.13 were not available locally and were not retested. A local
-feature branch was created after permission escalation; no commit or push has been
-made. No university market data was opened; Phase 2 source discovery and empirical
+after approved network access. Initial checks passed before the PCAP reader was added.
+After the reader and independently generated fixtures were added, `make lint`,
+`make test` (48 synthetic tests), `make doctor`, and `git diff --check` passed using
+that environment. The reader was additionally exercised locally against a bounded
+sample from each inspected partition; this is a parser smoke check, not full capture
+integrity validation or exchange-event correctness. Ruff 0.17.6 and pytest 9.2.0 were
+used. Python 3.11–3.13 were not available locally and were not retested. The working
+branch contains one earlier local commit and current uncommitted generic reader/tests;
+no new commit or push has been made. Detailed inventory and probe results remain
+outside this checkout. Full protocol decoding, session completeness, and empirical
 validation remain incomplete.

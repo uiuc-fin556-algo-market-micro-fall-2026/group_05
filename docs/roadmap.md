@@ -1,7 +1,8 @@
 # Development roadmap
 
-Development is incremental. Phase 2 discovery is incomplete until the authorized
-source root and source semantics have been verified locally.
+Development is incremental. Phase 2 discovery has begun with bounded local inventory
+and representative container checks; source semantics, valid sessions, and book
+initialization remain unverified.
 
 ## Phase 1 — Local foundation
 
@@ -21,8 +22,9 @@ Keep detailed inventory local outside Git. A generic bounded metadata inventory
 command is available; supply only an authorized root and write its output outside the
 checkout. Select a practical primary dataset and propose a verified ingestion plan
 before large-scale processing. Update only generic architecture decisions in Git; do
-not publish data-specific findings. The current workspace has not passed the discovery
-gate because no authorized source root was available to inspect.
+not publish data-specific findings. The discovery gate remains open until approved
+parsing tools or exact protocol schemas, clock/sequence behavior, source completeness,
+and valid initialization have been established.
 
 ## Phase 3 — Ingestion and book reconstruction
 

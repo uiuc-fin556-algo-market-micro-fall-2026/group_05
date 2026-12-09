@@ -11,6 +11,15 @@ authorized root and a private output path outside the checkout. The utility is b
 by entry and depth limits and refuses to overwrite its output. Inventory contents are
 private even when they contain no market records.
 
+The generic `marketmaker.data.pcap.PcapReader` streams uncompressed, gzip, and zstd
+classic PCAP. It supports the four classic-PCAP byte-order and microsecond/nanosecond
+timestamp encodings, preserves capture time as integer nanoseconds, validates record
+lengths, and offers packet and packet-size limits. Zstd requires the local `zstd`
+executable. PCAPNG and non-classic container variants are unsupported. This reader
+provides packet bytes only; it does not decode Ethernet, IP, transport, or exchange
+messages and does not validate complete compressed streams when a bounded read stops
+early.
+
 Future adapters may need compressed packet captures, structured text exports, or an
 authorized database. A compression extension or file label does not prove an exchange,
 protocol version, session completeness, instrument or event semantics.
@@ -41,4 +50,4 @@ Do not equate a trade side with order side or guess undocumented protocol fields
 Phase 2 should select the smallest practical authorized source supporting valid causal
 observations and defensible execution assumptions. It must not start large-scale
 processing before this discovery gate is satisfied. Samples alone do not establish
-research suitability. No data-specific adapter or decoder is implemented in Phase 1.
+research suitability. No exchange-specific event adapter or decoder is implemented.

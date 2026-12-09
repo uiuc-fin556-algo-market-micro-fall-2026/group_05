@@ -18,6 +18,9 @@ Foundation and bounded Phase 2 tooling. Updated 2026-12-09.
 - Bounded metadata-only inventory command for an explicitly supplied directory;
   details go to an explicit destination outside the checkout. It does not read file
   contents or interpret exchange formats.
+- Synthetic-tested streaming classic-PCAP reader for uncompressed, gzip, and zstd
+  inputs, with integer nanosecond timestamps and bounded packet reads. It does not
+  decode network or exchange protocols.
 
 ## Documented but not implemented
 
@@ -29,15 +32,16 @@ CI passed all six macOS/Linux jobs on Python 3.11–3.13 for foundation commit
 75038db; see validation.md. The private personal remote is created on main and
 that commit was independently verified through GitHub. No official course writes occurred.
 
-## Pending data discovery
+## Phase 2 discovery boundary
 
-Authorized VM paths and policies, primary exchange/instrument, historical coverage,
-database engine/schema, course parsers, protocol versions, market-by-order vs price,
-book initialization/recovery, timestamp meanings and availability, quantity/price
-scales, tick/multiplier, trade-side evidence and source completeness. The authorized
-data root was not available in this session; no source protocol, timestamp semantics,
-instrument coverage, parser availability, book initialization or primary source was
-established. Record actual findings privately outside GitHub.
+A bounded private inventory and representative packet/container checks were run after
+the owner identified an authorized data root. The generic reader was also exercised
+against a small local sample. Detailed source-specific results remain in the owner's
+private workspace and are not part of this repository. No full-session integrity check,
+validated instrument selection, exchange event decoder, initialized book, normalized
+event output, or research-ready observation/execution dataset has been established.
+An existing local parser candidate was inspected read-only; it is not established as an
+approved course tool or reusable licensed dependency.
 
 ## Future research work
 
