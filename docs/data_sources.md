@@ -49,12 +49,21 @@ separate. Packet-limited output is marked incomplete.
 
 ## GLBX status
 
-The GLBX packet candidate has CME MDP/SBE-like framing. CME documents the UDP packet
-sequence as per-channel and reset weekly, and `SendingTime` as UTC Unix-epoch nanoseconds.
-The exact historical schema/template set and message semantics have not been verified.
-No CME payload is decoded; no template offsets or order-book model are guessed. Obtain
-the schema matching each packet's schema ID and version, then test definitions,
-incremental updates, recovery and book semantics before implementing an adapter.
+The GLBX packet candidate has CME MDP/SBE-like framing: a 12-byte UDP technical header
+contains a channel packet sequence and sending time, followed by length-prefixed messages
+with an 8-byte SBE header (block length, template ID, schema ID, and version). CME
+documents the packet sequence as per-channel and reset weekly, and `SendingTime` as UTC
+Unix-epoch nanoseconds. CME schemas are XML templates; the matching schema ID, version,
+channel configuration and session artifacts must be available before fields can be
+decoded. The authorized local workspace did not contain that matched schema/config set.
+
+Current CME documentation distinguishes MBP aggregate levels from MBOFD individual
+orders, and describes separate incremental refresh templates for those book semantics.
+Those current template IDs cannot safely be applied to the historical packet candidate
+until its schema/version is matched. No CME payload is decoded and no offsets, sequence
+recovery rules or order-book model are guessed. Obtain the historical schema and channel
+configuration through an authorized CME source, then verify instrument definitions,
+price/quantity scales, incremental updates, recovery snapshots and session boundaries.
 
 The current primary implementation candidate is XNAS because documented ITCH 5.0
 messages provide market-by-order events. Selection of an actual instrument/session still
@@ -66,6 +75,10 @@ Do not infer research suitability from a few packets or filenames.
 - [Nasdaq TotalView-ITCH 5.0 interface specification](https://www.nasdaqtrader.com/content/technicalsupport/specifications/dataproducts/NQTVITCHSpecification_5.0.pdf)
 - [Nasdaq MoldUDP64 protocol specification](https://nasdaqtrader.com/content/technicalsupport/specifications/dataproducts/moldudp64.pdf)
 - [CME MDP 3.0 SBE technical headers](https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/457638617/MDP+3.0+-+SBE+Technical+Headers)
+- [CME MDP 3.0 message and supported-template specification](https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/457323107/MDP+3.0+-+Message+Specification)
+- [CME MDP 3.0 SBE schema and template versioning](https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/457225459/MDP+3.0+-+Message+Schema)
+- [CME MDP 3.0 incremental refresh book processing](https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/457095907/MDP+3.0+-+Incremental+Refresh+SBE+Template+Book+Processing)
+- [CME Globex market data channel guide](https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/457323048/MDP+3.0+-+CME+Globex+Market+Data+Channel+Guide)
 
 ## Remaining local verification
 
