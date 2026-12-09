@@ -12,8 +12,12 @@ Ruff 0.17.6. All test input values are independently generated synthetic fixture
 - Shell syntax checks passed; preflight executed successfully locally. It is read-only;
   no university machine was accessed. Network-dependent bootstrap is documented;
   its underlying environment creation and installation steps were verified directly.
-- CI configured for macOS/Linux, Python 3.11–3.13. Local checks establish only the
-  local Python/macOS result; inspect remote Actions before claiming matrix success.
+- [GitHub Actions run 1](https://github.com/amaank3/fin556-group5-market-making/actions/runs/48204410011)
+  passed all six macOS/Linux jobs on Python 3.11–3.13 for foundation commit 75038db.
+  Each job installed the package and ran lint, formatting, 30 tests, doctor and CLI help.
+- Private personal remote created on main. GitHub ref matched local commit
+  75038dbd12edac2f53ec7e7465cc49f5a19fe48d; all 33 remote file blob IDs matched
+  the audited local files. No university repository was modified.
 - Raw files and financial information are outside the repository. Staged publication
   audit checks filenames and contents, synthetic-only fixtures, no source attachments,
   no populated credentials, no source-specific financial metadata, and Git ignore rules.

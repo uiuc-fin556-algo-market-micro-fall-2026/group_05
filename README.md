@@ -43,8 +43,7 @@ marketmaker --help
 marketmaker --config configs/default.toml show-config
 ```
 
-The clone URL is the intended private personal remote; see the local handoff for
-actual publication verification. If starting from the delivered local directory,
+The private personal remote is created and verified. If starting from the delivered local directory,
 start with the virtual environment commands. `make setup` installs the same editable
 package and development tools into the selected Python environment. Use
 `make PYTHON=.venv/bin/python test` if the environment is not activated.

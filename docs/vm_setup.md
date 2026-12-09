@@ -19,8 +19,8 @@ cp configs/vm.example.toml configs/local.toml
 ```
 
 The private clone needs an approved credential helper or SSH authentication. Never
-paste tokens into clone URLs, tracked files, logs or chat. The URL is the intended
-remote; confirm it exists from the local delivery handoff before cloning.
+paste tokens into clone URLs, tracked files, logs or chat. The private
+personal remote was created and its foundation commit verified during Phase 1.
 
 Use Python >=3.11; request an approved environment if unavailable, without changing
 shared system Python or requiring admin access. Do not assume outbound networking,

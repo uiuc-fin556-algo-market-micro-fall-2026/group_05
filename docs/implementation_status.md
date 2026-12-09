@@ -21,7 +21,9 @@ Source adapters, normalized exchange-event contracts, book reconstruction, snaps
 production, feature pipeline, encoder/pretraining, environment, quote lifecycle, fills,
 position/cash accounting, strategies, C-PPO, evaluation and experiment tracking.
 No empty component packages are counted as implemented features.
-CI is configured for macOS/Linux and Python 3.11–3.13; remote execution requires verification.
+CI passed all six macOS/Linux jobs on Python 3.11–3.13 for foundation commit
+75038db; see validation.md. The private personal remote is created on main and
+that commit was independently verified through GitHub. No official course writes occurred.
 
 ## Pending data discovery
 
