@@ -27,3 +27,13 @@ was supplied, no exchange semantics were established, no VM/data infrastructure 
 model was tested, and no empirical experiment was run. The current types are
 provisional. Dependency ranges are bounded but not a lockfile; capture an approved
 exact environment for future experiments rather than claiming bitwise reproducibility.
+
+## Bounded Phase 2 tooling check
+
+On 2026-12-09, project installation into a Python 3.10.12 virtual environment passed
+after approved network access. The `lint`, `test` (34 synthetic tests), and `doctor`
+Make targets, CLI help, and shell syntax checks passed. Ruff 0.17.6 and pytest 9.2.0 were
+used. Python 3.11–3.13 were not available locally and were not retested. A local
+feature branch was created after permission escalation; no commit or push has been
+made. No university market data was opened; Phase 2 source discovery and empirical
+validation remain incomplete.

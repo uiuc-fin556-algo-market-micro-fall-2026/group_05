@@ -1,10 +1,11 @@
 # Implementation status
 
-Phase 1 only. Updated 2026-12-08.
+Foundation and bounded Phase 2 tooling. Updated 2026-12-09.
 
 ## Implemented and tested
 
-- Installable Python >=3.11 package, standard-library-only runtime.
+- Installable Python >=3.10 package; Python 3.10 uses conditional `tomli`, while
+  Python 3.11+ uses standard-library TOML parsing.
 - Strict validated TOML config; configurable paths, seed, logging, device request,
   timing, feature dimensions and optional instrument/risk metadata; path overrides.
 - Immutable instrument, separate optional nanosecond clocks, trade and top-of-book
@@ -14,6 +15,9 @@ Phase 1 only. Updated 2026-12-08.
 - Synthetic pytest suite and Ruff lint/format checks. See validation.md for executed
   checks and actual environment; do not interpret CI configuration as a successful run.
 - Makefile, bootstrap/preflight scripts and data/credential ignore safeguards.
+- Bounded metadata-only inventory command for an explicitly supplied directory;
+  details go to an explicit destination outside the checkout. It does not read file
+  contents or interpret exchange formats.
 
 ## Documented but not implemented
 
@@ -30,8 +34,10 @@ that commit was independently verified through GitHub. No official course writes
 Authorized VM paths and policies, primary exchange/instrument, historical coverage,
 database engine/schema, course parsers, protocol versions, market-by-order vs price,
 book initialization/recovery, timestamp meanings and availability, quantity/price
-scales, tick/multiplier, trade-side evidence and source completeness. All actual
-findings must be recorded privately outside GitHub.
+scales, tick/multiplier, trade-side evidence and source completeness. The authorized
+data root was not available in this session; no source protocol, timestamp semantics,
+instrument coverage, parser availability, book initialization or primary source was
+established. Record actual findings privately outside GitHub.
 
 ## Future research work
 

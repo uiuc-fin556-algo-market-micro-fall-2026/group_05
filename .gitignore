@@ -49,6 +49,19 @@ dist/
 *.pt
 *.pth
 *.ckpt
+*.log
+# Root-level private research artifacts, even if their formats are otherwise allowed.
+/inventories/
+/discovery/
+/manifests/
+/processed/
+/snapshots/
+/trades/
+/results/
+/figures/
+/logs/
+/models/
+/reports/
 /data/*
 !/data/README.md
 /outputs/*

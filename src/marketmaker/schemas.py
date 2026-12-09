@@ -6,10 +6,10 @@ venue rules belong in verified adapters. Missing clocks stay None.
 
 from dataclasses import dataclass
 from decimal import Decimal
-from enum import StrEnum
+from enum import Enum
 
 
-class Side(StrEnum):
+class Side(str, Enum):
     BUY = "buy"
     SELL = "sell"
 

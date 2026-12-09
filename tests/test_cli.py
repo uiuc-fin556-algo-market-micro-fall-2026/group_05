@@ -43,3 +43,18 @@ def test_cli_reports_invalid_config(tmp_path):
     assert result.returncode == 2
     assert "episode_steps" in result.stderr
     assert "Traceback" not in result.stderr
+
+
+def test_private_inventory_cli_keeps_details_out_of_stdout(tmp_path):
+    root = tmp_path / "authorized-synthetic-root"
+    root.mkdir()
+    (root / "generated.fixture").write_text("generated content")
+    output = tmp_path / "private" / "inventory.json"
+
+    result = run_cli("inventory", "--root", str(root), "--output", str(output))
+
+    assert result.returncode == 0
+    assert result.stdout.strip() == "Private inventory written."
+    assert str(root) not in result.stdout
+    assert str(output) not in result.stdout
+    assert "generated content" not in output.read_text()

@@ -8,10 +8,11 @@ formal requirements. The approved group proposal and syllabus were not supplied.
 
 ## Current boundary
 
-Phase 1 implements only configuration, value types, arithmetic and read-only setup
-CLI, with synthetic tests and tooling. There is no data ingestion, reconstructed
-book, feature model, simulator, strategy, training or empirical evaluation. The
-original design reference described a BTC/USDT market maker; preserve its separation
+The foundation implements configuration, value types, arithmetic, setup CLI and a
+generic bounded metadata inventory command, with synthetic tests and tooling. The
+inventory does not read file contents. There is no exchange data ingestion,
+reconstructed book, feature model, simulator, strategy, training or empirical
+evaluation. The original design reference described a BTC/USDT market maker; preserve its separation
 of book observations from later trades used for execution, its frozen CNN/attention
 features, inventory state and two normalized quoting actions. Its exact C-PPO and
 model code are unverified. Settings remain provisional, not market constants.

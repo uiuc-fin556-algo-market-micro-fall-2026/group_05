@@ -1,6 +1,7 @@
 # Development roadmap
 
-Only Phase 1 is in scope for the current session. Later phases are separate tasks.
+Development is incremental. Phase 2 discovery is incomplete until the authorized
+source root and source semantics have been verified locally.
 
 ## Phase 1 — Local foundation
 
@@ -16,9 +17,12 @@ network and approved dependency installation. Use only explicitly authorized pat
 Identify local datasets, instruments, coverage, naming, compression, packet formats,
 protocol versions, database engines/schemas and course-provided parsers. Verify clocks,
 side semantics, sequence scopes, completeness, book initialization and usable depth.
-Keep detailed inventory local outside Git. Select a practical primary dataset and
-propose a verified ingestion plan before large-scale processing. Update only generic
-architecture decisions in Git; do not publish data-specific findings.
+Keep detailed inventory local outside Git. A generic bounded metadata inventory
+command is available; supply only an authorized root and write its output outside the
+checkout. Select a practical primary dataset and propose a verified ingestion plan
+before large-scale processing. Update only generic architecture decisions in Git; do
+not publish data-specific findings. The current workspace has not passed the discovery
+gate because no authorized source root was available to inspect.
 
 ## Phase 3 — Ingestion and book reconstruction
 

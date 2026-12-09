@@ -1,11 +1,15 @@
 """Strict TOML configuration. Paths are relative to the config file, or CWD without one."""
 
 import os
-import tomllib
 from dataclasses import dataclass, fields
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10
+    import tomli as tomllib
 
 
 @dataclass(frozen=True)

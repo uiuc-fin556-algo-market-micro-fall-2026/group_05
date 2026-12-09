@@ -7,11 +7,12 @@ policy adapts to market conditions more effectively than heuristic and analytica
 market makers. This question is provisional: no formal Group 5 proposal or grading
 rubric was supplied, and no superiority claim is made.
 
-**Status: Phase 1 foundation.** Configuration, domain value types, arithmetic,
-setup diagnostics, tests, and development infrastructure exist. Full datasets have
-not been inspected. There is no ingestion pipeline, reconstructed book, simulator,
-trained model, or empirical result. The supplied source architecture is a design
-reference, not a reproduced implementation.
+**Status: foundation plus generic discovery tooling.** Configuration, domain value
+types, arithmetic, setup diagnostics, tests, development infrastructure, and a bounded
+metadata-only inventory command exist. No university dataset has been inspected here.
+There is no exchange ingestion pipeline, reconstructed book, simulator, trained model,
+or empirical result. The supplied source architecture is a design reference, not a
+reproduced implementation.
 
 ```mermaid
 flowchart LR
@@ -26,9 +27,10 @@ flowchart LR
 
 ## Install and check
 
-Python 3.11+ is required. No runtime packages, GPU, Docker, administrator privileges,
-or financial data are needed. Python 3.11 supplies TOML parsing in the standard
-library; the current check matrix targets 3.11–3.13 on Linux and macOS.
+Python 3.10+ is supported. Python 3.11+ uses standard-library TOML parsing; Python
+3.10 installs the small `tomli` compatibility dependency. No GPU, Docker,
+administrator privileges, or financial data are needed. The check matrix targets
+3.10–3.13 on Linux and macOS.
 
 ```bash
 git clone https://github.com/amaank3/fin556-group5-market-making.git

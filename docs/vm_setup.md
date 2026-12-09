@@ -22,7 +22,8 @@ The private clone needs an approved credential helper or SSH authentication. Nev
 paste tokens into clone URLs, tracked files, logs or chat. The private
 personal remote was created and its foundation commit verified during Phase 1.
 
-Use Python >=3.11; request an approved environment if unavailable, without changing
+Python 3.10 and newer are supported. Python 3.10 installation uses conditional
+`tomli`; Python 3.11+ uses `tomllib`. Use a project environment without changing
 shared system Python or requiring admin access. Do not assume outbound networking,
 a GPU, package access or spare disk space. For restricted networking, ask course IT
 for an approved code-transfer method and offline wheelhouse; install with
@@ -40,6 +41,19 @@ Populate only ignored configs/local.toml or shell path overrides after the owner
 identifies authorized paths. Paths resolve relative to the config directory. Do not
 commit machine paths or inventories. `.env.example` is not automatically loaded.
 Keep inventory files and all financial information outside this checkout.
+
+After confirming the authorized root, generate a bounded metadata inventory without
+opening file contents:
+
+```bash
+marketmaker inventory --root /AUTHORIZED/DATA/ROOT \
+  --output "$HOME/fin556-group5-private/inventories/current.json" \
+  --max-entries 100000 --max-depth 32
+```
+
+The command refuses output paths inside the repository, does not follow symlinks, and
+refuses to overwrite an existing report. Review the report locally; do not paste it
+into external services or commit it.
 
 Before substantive Phase 2 work, read README.md, AGENTS.md, docs/architecture.md,
 docs/data_sources.md, docs/roadmap.md and docs/implementation_status.md. Give Codex

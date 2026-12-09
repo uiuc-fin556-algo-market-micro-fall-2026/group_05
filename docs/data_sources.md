@@ -5,6 +5,12 @@ metadata observed from files, or derived outputs may be pushed to GitHub. Keep d
 source findings in an authorized local location outside this repository. This document
 records questions and design requirements only, without describing supplied data.
 
+The `marketmaker inventory` command records filesystem metadata only (relative entries,
+file sizes and modification times); it reads no file contents. Always pass an explicitly
+authorized root and a private output path outside the checkout. The utility is bounded
+by entry and depth limits and refuses to overwrite its output. Inventory contents are
+private even when they contain no market records.
+
 Future adapters may need compressed packet captures, structured text exports, or an
 authorized database. A compression extension or file label does not prove an exchange,
 protocol version, session completeness, instrument or event semantics.
