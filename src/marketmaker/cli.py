@@ -1,4 +1,4 @@
-"""Read-only setup diagnostics; never reads market datasets or creates paths."""
+"""Setup diagnostics and bounded local market-data replay commands."""
 
 import argparse
 import json
@@ -10,19 +10,24 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from marketmaker.config import load_config
+from marketmaker.data.itch_pipeline import PipelineError, replay_itch
 from marketmaker.inventory import write_inventory
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="FIN 556 Group 5 research tooling")
     parser.add_argument("--config", type=Path, help="TOML config; relative paths use its directory")
-    parser.add_argument("command", choices=("doctor", "show-config", "inventory"))
-    parser.add_argument("--root", type=Path, help="explicitly authorized inventory root")
-    parser.add_argument(
-        "--output", type=Path, help="private inventory output outside the repository"
-    )
+    parser.add_argument("command", choices=("doctor", "show-config", "inventory", "replay-itch"))
+    parser.add_argument("--root", type=Path, help="explicitly authorized local data root")
+    parser.add_argument("--output", type=Path, help="local output path outside the repository")
     parser.add_argument("--max-entries", type=int, default=100_000)
     parser.add_argument("--max-depth", type=int, default=32)
+    parser.add_argument("--symbol", help="exact ITCH symbol from Stock Directory messages")
+    parser.add_argument("--session", help="session partition in YYYYMMDD form")
+    parser.add_argument("--depth", type=int, default=10)
+    parser.add_argument("--sample-seconds", type=int, default=10)
+    parser.add_argument("--packet-limit", type=int, help="bound a smoke run; output is incomplete")
+    parser.add_argument("--expected-first-sequence", type=int, default=1)
     args = parser.parse_args(argv)
     try:
         config = load_config(args.config)
@@ -40,6 +45,25 @@ def main(argv: list[str] | None = None) -> int:
             # OS exception text can include a private source path; keep CLI errors safe.
             parser.error(f"inventory failed ({type(exc).__name__})")
         print("Private inventory written.")
+        return 0
+    if args.command == "replay-itch":
+        if any(value is None for value in (args.root, args.output, args.symbol, args.session)):
+            parser.error("replay-itch requires --root, --output, --symbol, and --session")
+        try:
+            summary = replay_itch(
+                args.root,
+                args.output,
+                session=args.session,
+                symbol=args.symbol,
+                depth=args.depth,
+                sample_ns=args.sample_seconds * 1_000_000_000,
+                packet_limit=args.packet_limit,
+                expected_first_sequence=args.expected_first_sequence,
+            )
+        except (OSError, PipelineError, ValueError) as exc:
+            parser.error(f"replay failed ({type(exc).__name__}): {exc}")
+        json.dump(summary, sys.stdout, indent=2)
+        print()
         return 0
     if args.command == "show-config":
         result = asdict(config)
@@ -63,7 +87,8 @@ def main(argv: list[str] | None = None) -> int:
                 name: {"path": str(getattr(config, name)), "exists": getattr(config, name).exists()}
                 for name in ("data_root", "output_root", "cache_root")
             },
-            "note": "Missing dataset paths are expected in Phase 1; no data was inspected.",
+            "note": "Doctor checks configuration and paths only; "
+            "dataset contents are not inspected.",
         }
     json.dump(result, sys.stdout, indent=2, default=str)
     print()

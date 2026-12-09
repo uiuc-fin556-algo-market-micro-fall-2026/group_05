@@ -7,8 +7,10 @@ Reviewed 2026-12-08 (America/Chicago).
 FIN 556, Fall 2026, Group 5; staged development of inventory-aware RL market making.
 Phase 1 comprises a small repository, research review, foundational code, tests,
 private personal development repository, and a VM handoff. Do not modify or push
-to the official organization. Financial data and all sample-specific information
-must never be pushed to GitHub, regardless of repository visibility.
+to the official organization. Never publish raw captures, payloads, row-level records,
+bulk datasets, historical snapshots/trades or credentials. Code, schemas, permitted
+metadata, aggregate findings and validation statistics may be published when allowed by
+university and license terms. External-AI transmission requires separate authorization.
 
 ## Verified sources
 

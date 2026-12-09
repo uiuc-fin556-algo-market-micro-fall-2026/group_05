@@ -16,9 +16,10 @@ design reference. No formal proposal, rubric, teammate implementation, academic
 paper, or pretrained model was supplied in this session. We therefore cannot claim
 to have independently established a final approved research question.
 
-Only Phase 1 is authorized now. Later phases require actual environment and data
-discovery. This foundation deliberately omits exchange decoders, database access,
-book reconstruction, simulation, feature training, RL, and empirical evaluation.
+Phase 2/3 work now includes an XNAS ITCH 5.0 decoder and book replay, with a real-session
+validation gate still open. GLBX/CME SBE remains unsupported pending a matched schema.
+This project still omits simulation, feature training, RL and empirical strategy
+evaluation.
 
 The original source describes a crypto market maker. Preserve its separation of
 representation learning, control, and accounting while verifying every market-specific

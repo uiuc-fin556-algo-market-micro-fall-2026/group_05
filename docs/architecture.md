@@ -1,7 +1,8 @@
 # Architecture and provisional decisions
 
-This is a design for future implementation. The only working modules are configuration,
-value types, arithmetic and setup diagnostics, as listed in implementation_status.md.
+This architecture describes the current foundation and XNAS market-data pipeline, plus
+future feature, environment, policy and evaluation layers. See implementation_status.md
+for the verified implementation boundary.
 
 ```mermaid
 flowchart TD
@@ -30,8 +31,9 @@ flowchart TD
 | Policy / strategies | Observation to quote decision | No database access or fill authority. Enforce instrument tick and inventory rules once verified. |
 | Evaluation | Common episodes, metrics and uncertainty | Fair comparisons, chronological holdouts and sensitivity to execution assumptions. Results remain local. |
 
-These are conceptual contracts, not implemented protocol classes. Defer a universal
-event union and full package hierarchy until real source semantics are known. Changing
+The Market Data and Order Book rows include the XNAS adapter described in
+docs/data_sources.md; remaining rows are conceptual contracts. Defer a universal event
+union and full package hierarchy until more source semantics are known. Changing
 source primarily affects adapters and reconstruction, but may also reduce observable
 depth or execution information and require feature/environment changes.
 
@@ -77,7 +79,8 @@ at a decision boundary must not be used both as prior observation and future exe
 Resolve exchange/capture clock relationships before choosing a scheduling clock.
 Window splits must purge label-horizon overlap and respect episode/window boundaries.
 Cached features need local provenance for encoder, normalization, source and split;
-caches and their metadata must not be pushed to GitHub.
+row-level caches and model artifacts stay outside Git. Permitted aggregate summaries may
+be published when university and data-license rules allow it.
 
 The source's rapid-training and prior validation claims are not measured here.
 Independent validation is a future acceptance requirement, not an accomplished result.

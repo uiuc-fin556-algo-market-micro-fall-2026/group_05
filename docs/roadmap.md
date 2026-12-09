@@ -1,56 +1,42 @@
 # Development roadmap
 
-Development is incremental. Phase 2 discovery has begun with bounded local inventory
-and representative container checks; source semantics, valid sessions, and book
-initialization remain unverified.
+The project implements a tested XNAS ITCH 5.0 replay path. The actual-data gate remains
+bounded: choose a single instrument/session only after initialization, continuity, depth
+and trade checks pass. No simulator, policy or RL work is in scope for this handoff.
 
-## Phase 1 — Local foundation
+## Phase 1 — Foundation
 
-Review supplied references and accessible prior work; establish a personal repository,
-configuration, value types, arithmetic, read-only CLI, tests, linting, CI and handoff
-instructions. See implementation_status.md for the actual completion boundary.
-Keep source attachments and all financial/sample-specific material outside Git.
+Configuration, domain values, arithmetic, diagnostics, CI, docs and synthetic checks.
 
-## Phase 2 — University VM discovery
+## Phase 2 — Data discovery
 
-Read documentation and run existing checks. Confirm VM OS, Python, CPU/GPU, RAM, disk,
-network and approved dependency installation. Use only explicitly authorized paths.
-Identify local datasets, instruments, coverage, naming, compression, packet formats,
-protocol versions, database engines/schemas and course-provided parsers. Verify clocks,
-side semantics, sequence scopes, completeness, book initialization and usable depth.
-Keep detailed inventory local outside Git. A generic bounded metadata inventory
-command is available; supply only an authorized root and write its output outside the
-checkout. Select a practical primary dataset and propose a verified ingestion plan
-before large-scale processing. Update only generic architecture decisions in Git; do
-not publish data-specific findings. The discovery gate remains open until approved
-parsing tools or exact protocol schemas, clock/sequence behavior, source completeness,
-and valid initialization have been established.
+Bounded local discovery identified XNAS capture framing consistent with Ethernet/VLAN,
+IPv4/UDP, MoldUDP64 and ITCH 5.0. GLBX packets look CME MDP/SBE framed, but exact schema
+and template semantics are unresolved. A neighboring personal parser was not verified
+as an approved course tool and was not reused. Actual coverage and source-specific
+inventory stay outside Git; publish only permitted aggregate findings.
 
-## Phase 3 — Ingestion and book reconstruction
+## Phase 3 — Parsing and book reconstruction
 
-Implement verified source adapters, reusing licensed/approved course tools where
-suitable. Normalize events without losing clocks or unknowns, validate sequences and
-corruption, reconstruct initialized books, generate snapshots and extract trades.
-Validate locally against independent evidence. Details depend on Phase 2.
+The implemented XNAS command parses a configured session, normalizes ITCH messages,
+tracks sequence integrity, replays market-by-order changes, writes validity-gated top-K
+snapshots, and creates a separate trade/correction tape and aggregate validation report.
+Synthetic end-to-end tests pass. Run a bounded actual session before selecting an
+instrument or claiming useful research coverage. GLBX support waits for the matching
+historical schema and independent validation.
 
-## Phase 4 — Research environment
+## Phase 4 — Research environment (not authorized here)
 
-Implement causal features, quote lifecycle, execution assumptions, inventory/cash
-accounting, reward, fees and latency scenarios. Add fixed-spread and analytical
-baselines. Validate using controlled synthetic cases before any private-data runs.
+Future work: causal features, environment accounting, quote lifecycle, fill assumptions,
+and non-RL baselines. Keep observations separate from subsequent execution events.
 
-## Phase 5 — RL and empirical experiments
+## Phase 5 — Models and evaluation (not authorized here)
 
-Verify the intended backbone and C-PPO definition. Pretrain/freeze representations
-where appropriate, compare handcrafted features, train policies with chronological
-splits, evaluate baselines, execution sensitivity, inventory and robustness. All
-financial results and artifacts remain outside GitHub.
+Verify the intended backbone and C-PPO details; then decide on training, baselines,
+chronological splits and robust evaluation under the course proposal.
 
-## Phase 6 — Final research deliverables
+## Phase 6 — Research deliverables
 
-Complete statistical analysis, figures, interpretation, limitations, report,
-presentation, contributions and reproducibility review using approved local or
-university channels. Official repository work needs a new explicit instruction;
-the current prohibition on publishing financial information to GitHub remains in
-force unless the owner explicitly changes it. Do not infer that submission or
-private visibility overrides this restriction.
+Formal rubric, report/presentation and contribution expectations remain unresolved.
+Apply current data-use policy; do not modify the official course repository without a
+new explicit instruction.

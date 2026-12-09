@@ -1,4 +1,4 @@
-# Phase 1 validation
+# Validation history
 
 Local checks on 2026-12-08: macOS Apple Silicon, Python 3.12.8, pytest 9.2.0,
 Ruff 0.17.6. All test input values are independently generated synthetic fixtures.
@@ -22,11 +22,9 @@ Ruff 0.17.6. All test input values are independently generated synthetic fixture
   audit checks filenames and contents, synthetic-only fixtures, no source attachments,
   no populated credentials, no source-specific financial metadata, and Git ignore rules.
 
-Limitations: no approved proposal/rubric was available, no teammate implementation
-was supplied, no exchange semantics were established, no VM/data infrastructure or
-model was tested, and no empirical experiment was run. The current types are
-provisional. Dependency ranges are bounded but not a lockfile; capture an approved
-exact environment for future experiments rather than claiming bitwise reproducibility.
+Limitations at the Phase 1 checkpoint: no approved proposal/rubric was available, no
+teammate implementation was supplied, no exchange semantics were established, and no
+empirical experiment was run. Dependency ranges are bounded but not a lockfile.
 
 ## Bounded Phase 2 checks
 
@@ -38,7 +36,52 @@ that environment. The reader was additionally exercised locally against a bounde
 sample from each inspected partition; this is a parser smoke check, not full capture
 integrity validation or exchange-event correctness. Ruff 0.17.6 and pytest 9.2.0 were
 used. Python 3.11–3.13 were not available locally and were not retested. The working
-branch contains one earlier local commit and current uncommitted generic reader/tests;
-no new commit or push has been made. Detailed inventory and probe results remain
-outside this checkout. Full protocol decoding, session completeness, and empirical
-validation remain incomplete.
+branch contains the two earlier local commits plus current implementation work.
+Detailed inventories and row-level results remain outside this checkout.
+
+## Phase 2/3 bounded XNAS validation
+
+The local bounded probe decoded Ethernet/UDP, MoldUDP64 and ITCH 5.0 framing. Thirteen
+candidate stream partitions began with the documented start-of-messages event at message
+sequence 1. A candidate was selected, then the most active instrument in its bounded
+prefix was replayed; its exact date, symbol and local paths are omitted from this public
+report and remain available in the owner's authorized local data.
+
+The selected prefix processed 1,000,000 packets and 1,036,809 ITCH messages in 115.97
+seconds on Linux/Python 3.10.12. Source-wide counts included 21,406 displayed executions
+(E) and 8,786 non-displayed trades (P); there were no C, B or Q messages in that bounded
+prefix. The capture prefix also contained 3,483 MoldUDP64 heartbeats; the packet limit
+was reached before an end-of-session marker. The selected instrument produced 3,730
+tape rows (2,213 E and 1,517 P), with aggressor side unknown for all rows.
+
+The replay produced 26 top-10 snapshots: 24 valid (92.31%) and two one-sided/empty,
+correctly flagged invalid. All valid snapshots had ten displayed levels on both sides.
+The initialized book remained valid at the end of the bounded prefix. There were no
+sequence gaps, duplicate/reversed packets, unknown order references, malformed decoded
+messages or invalid book lifecycle events. The final validation summary reports
+`complete_session: false` because the bounded prefix ended before transport and ITCH
+end-of-session markers. The prefix is not a complete session and cannot support
+full-session completeness or representativeness claims. The two invalid
+snapshots were one-sided initialization states and were not promoted as valid observations.
+
+Raw packet and row-level outputs were written only to local temporary storage outside
+the checkout. This validates parsing and book replay, not a simulator or strategy.
+
+## Repeatable setup and bounded command
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[dev]"
+make lint
+make test
+make doctor
+marketmaker replay-itch --help
+marketmaker replay-itch --root /AUTHORIZED/db_pcaps --session YYYYMMDD \
+  --symbol SYMBOL --output /LOCAL/OUTSIDE/REPO/run --expected-first-sequence 1 \
+  --depth 10 --sample-seconds 10 --packet-limit 100000
+```
+
+Omit `--packet-limit` only for a selected bounded session after resource and integrity
+checks. Review `validation.json` before using outputs. From a fresh checkout without the
+owner's local data, synthetic tests and CLI help run independently.

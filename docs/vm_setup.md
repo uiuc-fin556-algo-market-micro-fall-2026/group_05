@@ -40,7 +40,9 @@ credentials, install software, access databases, or inspect shared directories.
 Populate only ignored configs/local.toml or shell path overrides after the owner
 identifies authorized paths. Paths resolve relative to the config directory. Do not
 commit machine paths or inventories. `.env.example` is not automatically loaded.
-Keep inventory files and all financial information outside this checkout.
+Keep inventory files, source data and generated row-level outputs outside this checkout.
+Permitted metadata and aggregate summaries may be committed when university and license
+rules allow. Verify separately before sending restricted material to an external AI.
 
 After confirming the authorized root, generate a bounded metadata inventory without
 opening file contents:
@@ -52,10 +54,18 @@ marketmaker inventory --root /AUTHORIZED/DATA/ROOT \
 ```
 
 The command refuses output paths inside the repository, does not follow symlinks, and
-refuses to overwrite an existing report. Review the report locally; do not paste it
-into external services or commit it.
+refuses to overwrite an existing report. Review it locally; share only permitted
+aggregate findings, and verify AI-sharing authorization first.
 
-Before substantive Phase 2 work, read README.md, AGENTS.md, docs/architecture.md,
-docs/data_sources.md, docs/roadmap.md and docs/implementation_status.md. Give Codex
-[the Phase 2 prompt](phase2_codex_prompt.md), together with authorized discovery paths
-through a permitted channel. Run discovery first, not complete ingestion or training.
+For the XNAS pipeline, choose a locally authorized session and symbol, then run:
+
+```bash
+marketmaker replay-itch --root /AUTHORIZED/db_pcaps --session YYYYMMDD \
+  --symbol SYMBOL --output /LOCAL/OUTSIDE/REPO/run --expected-first-sequence 1 \
+  --depth 10 --sample-seconds 10 --packet-limit 100000
+```
+
+Check `validation.json` for sequence gaps, valid snapshot coverage, unknown references
+and the incomplete-prefix flag. See README.md and docs/data_sources.md for output and
+causal cutoff details. Start without `--packet-limit` only after a bounded run validates
+the session and resource use.

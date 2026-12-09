@@ -1,53 +1,79 @@
-# Data sources: generic discovery contract
+# Data sources and verified adapter contract
 
-No financial data, identifying sample information, dataset inventory, paths, protocol
-metadata observed from files, or derived outputs may be pushed to GitHub. Keep detailed
-source findings in an authorized local location outside this repository. This document
-records questions and design requirements only, without describing supplied data.
+Never publish raw captures, actual packet/message payloads, row-level decoded records,
+bulk datasets, historical snapshots/trades or credentials. Code, source descriptions,
+schemas, permitted metadata, aggregate findings, validation statistics, summary figures
+and reproduction instructions may be published when allowed by university and license
+rules. Actual data and generated row-level datasets stay outside Git. Detailed private
+inventories remain in an authorized local location. External-AI transmission requires
+separate authorization even when findings may be published.
 
-The `marketmaker inventory` command records filesystem metadata only (relative entries,
-file sizes and modification times); it reads no file contents. Always pass an explicitly
-authorized root and a private output path outside the checkout. The utility is bounded
-by entry and depth limits and refuses to overwrite its output. Inventory contents are
-private even when they contain no market records.
+## Container and XNAS adapter
 
-The generic `marketmaker.data.pcap.PcapReader` streams uncompressed, gzip, and zstd
-classic PCAP. It supports the four classic-PCAP byte-order and microsecond/nanosecond
-timestamp encodings, preserves capture time as integer nanoseconds, validates record
-lengths, and offers packet and packet-size limits. Zstd requires the local `zstd`
-executable. PCAPNG and non-classic container variants are unsupported. This reader
-provides packet bytes only; it does not decode Ethernet, IP, transport, or exchange
-messages and does not validate complete compressed streams when a bounded read stops
-early.
+The bounded `marketmaker inventory` command records filesystem metadata only and reads
+no file contents. Its output belongs outside the checkout. `PcapReader` streams
+uncompressed, gzip, and zstd classic PCAP, supports all four byte-order and
+microsecond/nanosecond encodings, and preserves capture time as integer nanoseconds.
+Zstd uses the local `zstd` executable. PCAPNG is unsupported. A packet-limited read does
+not validate the unread remainder of a compressed stream.
 
-Future adapters may need compressed packet captures, structured text exports, or an
-authorized database. A compression extension or file label does not prove an exchange,
-protocol version, session completeness, instrument or event semantics.
+The XNAS adapter supports Ethernet with VLAN tags, IPv4 UDP, MoldUDP64 and documented
+TotalView-ITCH 5.0 messages. It preserves message sequence and ITCH exchange time
+(integer nanoseconds since midnight Eastern) separately from capture time. Prices remain
+integer units of 1e-4; quantities remain integer shares. Symbol-to-locate mapping comes
+from Stock Directory messages; locate codes are session/day-specific and must not be
+carried across sessions. Mold sequence numbers count messages, not packets; the adapter
+checks continuity per transport session and recognizes zero-count heartbeats and the
+0xFFFF end-of-session marker. Aggressor side stays unknown.
 
-Before implementing any reader, verify locally:
+The market-by-order book handles add (A/F), execute (E/C), cancel (X), delete (D), and
+replace (U). It becomes valid only after the configured initial message sequence and
+ITCH start-of-messages event. Gaps, malformed events, unknown references and crossed or
+one-sided books prevent valid snapshots. A midstream reconstruction is never marked
+valid. The separate tape records displayed executions (E/C), non-displayed trades (P),
+and breaks (B); cross trades (Q) are counted separately and omitted from the continuous
+tape. ITCH order side is not treated as aggressor side.
 
-1. Owner-approved directories, data-use permissions, external AI restrictions and
-   whether even metadata can be sent to a service. Do not scan the whole VM.
-2. File/container/compression signatures, packet link layers, transport framing,
-   protocol versions and message templates against official documentation.
-3. Source clock domains, timestamp resolution, epoch/time zone and daylight-saving
-   handling; distinguish capture, exchange and actual availability time.
-4. Instrument definitions, price scale, tick increments, quantity units, currency,
-   contract multipliers, expiry/roll conventions and trading-session calendars.
-5. Order-level versus price-level semantics, side encoding, trade aggressor evidence,
-   sequence scope, reset markers, corrections, duplicates and gap recovery.
-6. Book initialization, snapshots/replay prerequisites, completeness and independent
-   validation sources. A midstream sample may not initialize a valid book.
-7. Export columns, multiple timestamp meanings, update/delete semantics, additional
-   fields, database engine/schema, approved queries and existing course parsers.
-8. Actual coverage and quality before choosing an instrument or primary source.
+The `replay-itch` CLI writes `events.jsonl`, `snapshots.jsonl`, `trades.jsonl`, and
+`validation.json` only under a caller-selected directory outside both repository and
+source root. It defaults to 10 levels and 10-second buckets. A snapshot is taken at the
+first observed update in a bucket and stores the message sequence and capture-time
+cutoff. Trade rows remain separate; downstream execution intervals must use only later
+sequence rows before the next cutoff, scoped to the same transport session. This is an
+event-order cutoff, not proof that capture time equals actual availability time. Resolve
+clock alignment before making real-time causality claims. Trade breaks are explicit
+correction rows keyed by match ID. Normalized events include `event_valid`,
+`book_valid_after_event`, capture time and transport session. Trade rows include
+`book_valid_before_event` and `referenced_order_valid`; trade IDs and correction IDs stay
+separate. Packet-limited output is marked incomplete.
 
-Database access is not implemented; no DSN is requested or loaded. Do not create
-connection strings speculatively. Configuration stores only generic paths locally;
-never publish a populated machine configuration. Missing metadata remains missing.
-Do not equate a trade side with order side or guess undocumented protocol fields.
+## GLBX status
 
-Phase 2 should select the smallest practical authorized source supporting valid causal
-observations and defensible execution assumptions. It must not start large-scale
-processing before this discovery gate is satisfied. Samples alone do not establish
-research suitability. No exchange-specific event adapter or decoder is implemented.
+The GLBX packet candidate has CME MDP/SBE-like framing. CME documents the UDP packet
+sequence as per-channel and reset weekly, and `SendingTime` as UTC Unix-epoch nanoseconds.
+The exact historical schema/template set and message semantics have not been verified.
+No CME payload is decoded; no template offsets or order-book model are guessed. Obtain
+the schema matching each packet's schema ID and version, then test definitions,
+incremental updates, recovery and book semantics before implementing an adapter.
+
+The current primary implementation candidate is XNAS because documented ITCH 5.0
+messages provide market-by-order events. Selection of an actual instrument/session still
+depends on a bounded, initialized, continuous real-data replay and useful depth/trades.
+Do not infer research suitability from a few packets or filenames.
+
+## Official protocol references
+
+- [Nasdaq TotalView-ITCH 5.0 interface specification](https://www.nasdaqtrader.com/content/technicalsupport/specifications/dataproducts/NQTVITCHSpecification_5.0.pdf)
+- [Nasdaq MoldUDP64 protocol specification](https://nasdaqtrader.com/content/technicalsupport/specifications/dataproducts/moldudp64.pdf)
+- [CME MDP 3.0 SBE technical headers](https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/457638617/MDP+3.0+-+SBE+Technical+Headers)
+
+## Remaining local verification
+
+Before supporting another source or claiming empirical validity, verify authorization,
+historical schema/version, session boundaries, capture/exchange/availability clocks,
+sequence scope and reset behavior, instrument definitions and units, complete
+initialization, depth, unknown references, corrections, and an independent validation
+source. Use bounded local diagnostics; do not scan the whole VM or run full-archive
+processing before a selected session passes these checks.
+
+Database access remains unimplemented. Do not create speculative credentials or DSNs.

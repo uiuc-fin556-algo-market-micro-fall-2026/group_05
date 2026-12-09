@@ -31,6 +31,7 @@ maximum drawdown, fill rates with explicit denominators, volume in defined units
 transaction costs, adverse-selection markouts at causal horizons, and risk-limit
 violations. No metric or evaluation engine is implemented yet.
 
-All actual observations, research artifacts, sample metadata, models and results stay
-outside GitHub under the owner's instruction. The current tests use independently
-invented numeric values and are not empirical evidence.
+Actual observations, row-level artifacts, bulk datasets, models and checkpoints stay
+outside GitHub. Permitted source metadata, aggregates and validation results may be
+published under the current university and license rules. The tests use independently
+invented values; the bounded data-pipeline check is not a strategy experiment.

@@ -1,9 +1,9 @@
 # Reference inventory: publication-safe summary
 
-The owner prohibits pushing financial data or anything specific to it to GitHub.
-Therefore exact sample names, metadata, dates, symbols, paths and inspection details
-are intentionally kept outside this repository in a local handoff. Do not add them
-here in future updates.
+The current policy prohibits publishing raw captures/payloads, row-level records, bulk
+datasets, historical snapshots/trades and credentials. Permitted format descriptions,
+schemas, metadata and aggregate validation findings may be published when university
+and license terms allow. Private paths and detailed inventory remain local.
 
 | Material | Purpose and Phase 1 relevance | Disposition |
 | --- | --- | --- |

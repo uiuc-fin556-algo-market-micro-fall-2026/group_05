@@ -8,11 +8,12 @@ formal requirements. The approved group proposal and syllabus were not supplied.
 
 ## Current boundary
 
-The foundation implements configuration, value types, arithmetic, setup CLI and a
-generic bounded metadata inventory command, with synthetic tests and tooling. The
-inventory does not read file contents. There is no exchange data ingestion,
-reconstructed book, feature model, simulator, strategy, training or empirical
-evaluation. The original design reference described a BTC/USDT market maker; preserve its separation
+The foundation includes configuration, value types, arithmetic, bounded inventory,
+streaming PCAP, Ethernet/UDP and MoldUDP64 framing, an ITCH 5.0 decoder, MBO replay,
+snapshots, and a separate trade/correction tape. Synthetic end-to-end tests exist; real
+session validation and final instrument selection remain required. There is no feature
+model, simulator, strategy, training or empirical evaluation. The original design
+reference described a BTC/USDT market maker; preserve its separation
 of book observations from later trades used for execution, its frozen CNN/attention
 features, inventory state and two normalized quoting actions. Its exact C-PPO and
 model code are unverified. Settings remain provisional, not market constants.
@@ -23,11 +24,9 @@ Environment owns accounting and fills; policy owns quote choices. Source-specifi
 readers and reconstruction must preserve differences in event semantics and depth.
 No universal schema or dummy component implementation is needed yet.
 
-Future authorized sources may include compressed exchange packet captures,
-structured tick exports and financial databases. Exact representative source
-identities and observed metadata are private and absent from this repository.
-Do not infer the actual research dataset, clocks, message templates or available
-instruments from a filename, a public project or prior example.
+Do not infer exact instruments, clock availability, completeness or research suitability
+from a filename, a public project or a few representative packets. GLBX/CME SBE support
+requires matching the historical schema and message semantics.
 
 ## Non-negotiable project rules
 
@@ -54,21 +53,24 @@ instruments from a filename, a public project or prior example.
 19. Do not access or modify the official course repository without a new explicit
     instruction. Phase 1's read-only review does not authorize future writes.
 20. Implement incrementally; do not attempt every remaining phase simultaneously.
-21. The owner's latest privacy instruction is stricter than ordinary Git hygiene:
-    **nothing about the private financial data may be pushed to GitHub, even privately.**
-    This includes records, excerpts, filenames, dates, symbols, observed metadata,
-    inventories, private paths, derived artifacts, results and model checkpoints.
-    Store detailed inventories and discovery notes outside this checkout locally.
-    Publish only code, independently generated synthetic fixtures, generic configuration
-    and generic project documentation. No GitHub issues/PRs/comments containing data.
+21. Never commit or push raw PCAPs, actual packet/message payloads, row-level decoded
+    records, bulk processed datasets, historical snapshot/trade files or credentials.
+    Code, format descriptions, schemas, permitted metadata, aggregate findings,
+    validation statistics, summary figures and reproduction instructions may be
+    published when allowed by university and data-license rules. Keep actual data and
+    generated datasets outside Git; review metadata for private paths and identifiers.
+    Permission to publish findings does not authorize transmitting restricted records
+    to an external AI service. Use authorized local scripts and approved diagnostics;
+    verify permission before sending any restricted data or metadata to an AI service.
 22. Review every staged file and its content before any push; ignore rules alone cannot
     prevent leaks. Never use Git LFS for restricted information or force-push.
 
 ## Coding and checks
 
-Python >=3.11, src layout, standard-library runtime, frozen dataclasses, explicit
-validation. Decimal prices/quantities are reference arithmetic; source-specific units
-and performance choices require evidence. Missing information stays None. TOML uses
+Python >=3.10, src layout, standard-library runtime (plus tomli on Python 3.10), frozen
+dataclasses and explicit validation. Decimal prices/quantities are reference arithmetic;
+verified exchange wire values remain exact integers in the data layer. Missing information
+stays None. TOML uses
 quoted decimal strings, strict keys and config-relative paths. Only the three documented
 path variables override it. No automatic .env loading or database connection exists.
 
@@ -79,14 +81,11 @@ for Linux/macOS and Python 3.11–3.13; report which checks actually ran. Never 
 remote CI passed without inspecting its result. Add dependencies only when necessary;
 future data, ML and visualization packages are documented candidates, not installed extras.
 
-## Next session on Guacamole
+## Guacamole handoff
 
-Guacamole is remote access, not a dataset specification. Clone the private personal
-repository using approved authentication, create an isolated Python environment,
-install permitted dependencies, run checks and read docs/vm_setup.md. Use
-docs/phase2_codex_prompt.md for Phase 2. Confirm authorized directories and external-AI
-permissions first; then inspect environment and locally inventory actual datasets,
-protocols, databases, parsers, timestamps, sides, completeness and initialization.
-Do not start large-scale ingestion before selecting and validating a suitable source.
-Keep all source-specific findings outside GitHub. The VM, resources and paths remain
-unverified; no VM access occurred in Phase 1.
+Guacamole is remote access, not a dataset specification. Clone the personal repository,
+create an isolated environment, install permitted dependencies, run checks and read
+docs/vm_setup.md. Run `marketmaker replay-itch --help` for the implemented XNAS
+pipeline. Inspect only authorized roots, do not infer semantics from filenames, and
+keep actual datasets outside the checkout. GLBX decoding remains unsupported until a
+matching CME SBE schema and template set is available.
