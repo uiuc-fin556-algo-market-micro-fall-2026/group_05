@@ -1,0 +1,326 @@
+"""Model-facing dataset and environment. Synthetic order flow only; needs NumPy."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+np = pytest.importorskip("numpy")
+
+from marketmaker.execution import ASK, BID, DayTape, GridSpec, TapeBuilder  # noqa: E402
+from marketmaker.execution.synthetic import SyntheticMarket, synthetic_session  # noqa: E402
+from marketmaker.model.dataset import (  # noqa: E402
+    assign_split,
+    build_model_data,
+    episode_starts,
+    legacy_frames,
+)
+from marketmaker.model.env import L3EnvConfig, L3MarketMakingEnv  # noqa: E402
+
+SECOND = 1_000_000_000
+OPEN = 34_200 * SECOND
+TICK = 100
+PX = 1_000_000
+
+
+def session_tape(seed: int = 3, seconds: int = 240, day: str = "20000101") -> DayTape:
+    grid = GridSpec(interval_ns=SECOND, start_ns=OPEN, end_ns=OPEN + seconds * SECOND)
+    return (
+        TapeBuilder("TEST", day, grid).feed_all(synthetic_session(seed, seconds=seconds)).finish()
+    )
+
+
+def with_features(tapes: list[DayTape]):  # type: ignore[no-untyped-def]
+    data = build_model_data(tapes)
+    data.features = np.zeros((len(data), 4))
+    return data
+
+
+def small_book(extra) -> DayTape:  # type: ignore[no-untyped-def]
+    """Depth-1 tape: bid 99.99 x 300 / ask 100.01 x 300, then ``extra(market)``."""
+    market = SyntheticMarket()
+    market.submit(OPEN - SECOND, BID, PX - TICK, 300)
+    market.submit(OPEN - SECOND, ASK, PX + TICK, 300)
+    extra(market)
+    # Keep the book two-sided and the clock running through four decisions.
+    for k in range(1, 5):
+        market.submit(OPEN + k * SECOND + 900_000_000, ASK, PX + 40 * TICK, 1, ioc=False)
+    grid = GridSpec(interval_ns=SECOND, start_ns=OPEN, end_ns=OPEN + 10 * SECOND)
+    return TapeBuilder("TEST", "20000101", grid, depth=1).feed_all(market.rows).finish()
+
+
+QUOTE_AT_TOUCH = L3EnvConfig(episode_len=3, max_spread=0.02, max_bias=0.0)
+
+
+def test_dataset_units_and_validity() -> None:
+    tape = session_tape()
+    data = build_model_data([tape])
+    assert len(data) == tape.n_rows
+    assert data.lob.shape == (tape.n_rows, 40)
+    row = int(np.flatnonzero(data.valid)[0])
+    bids, asks = tape.levels(row)
+    assert data.best_bid[row] == pytest.approx(bids[0][0] / 1e4)
+    assert data.best_ask[row] == pytest.approx(asks[0][0] / 1e4)
+    assert data.lob[row, 0] == data.best_ask[row] and data.lob[row, 2] == data.best_bid[row]
+    assert data.lob[row, 1] == asks[0][1] and data.lob[row, 3] == bids[0][1]
+    assert data.mid[row] == pytest.approx((bids[0][0] + asks[0][0]) / 2e4)
+    assert int(data.bid_i[row]) == bids[0][0]
+
+
+def test_thin_book_rows_are_invalid() -> None:
+    tape = small_book(lambda market: None)
+    assert build_model_data([tape]).valid.all()
+    grid = GridSpec(interval_ns=SECOND, start_ns=OPEN, end_ns=OPEN + 10 * SECOND)
+    market = SyntheticMarket()
+    market.submit(OPEN - SECOND, BID, PX - TICK, 300)
+    market.submit(OPEN - SECOND, ASK, PX + TICK, 300)
+    market.submit(OPEN + SECOND + 1, ASK, PX + 2 * TICK, 300)
+    deep = TapeBuilder("TEST", "20000101", grid, depth=2).feed_all(market.rows).finish()
+    assert not build_model_data([deep]).valid.any()  # only one bid level for depth 2
+
+
+def test_episodes_stay_inside_one_session_and_split_is_chronological() -> None:
+    tapes = [session_tape(1, day="20000101"), session_tape(2, day="20000102")]
+    data = build_model_data(tapes)
+    starts = episode_starts(data, 30, 50)
+    assert starts
+    for start in starts:
+        assert data.row_tape[start - 49] == data.row_tape[start + 30]
+        assert data.valid[start - 49 : start + 31].all()
+    assert all(b - a >= 30 for a, b in zip(starts, starts[1:], strict=False))
+
+    assign_split(data, 30, 50, train_frac=0.5)
+    assert data.train_episode_starts and data.test_episode_starts
+    last_train_row = data.train_episode_starts[-1] + 30
+    assert min(data.test_episode_starts) - 49 > last_train_row
+
+    assign_split(data, 30, 50, test_sessions=1)
+    assert {int(data.row_tape[s]) for s in data.train_episode_starts} == {0}
+    assert {int(data.row_tape[s]) for s in data.test_episode_starts} == {1}
+    with pytest.raises(ValueError):
+        assign_split(data, 30, 50, test_sessions=2)
+
+
+def test_invalid_rows_break_episodes() -> None:
+    data = build_model_data([session_tape()])
+    clean = episode_starts(data, 30, 50)
+    data.valid[clean[1] + 5] = False
+    assert clean[1] not in episode_starts(data, 30, 50)
+
+
+@pytest.mark.parametrize("mode", ["queue", "touch", "cross"])
+def test_episode_runs_flat_and_within_limits(mode: str) -> None:
+    data = with_features([session_tape()])
+    config = L3EnvConfig(fill_mode=mode, omega=2, max_spread=0.04)
+    env = L3MarketMakingEnv(data, config)
+    rng = np.random.default_rng(0)
+    for start in episode_starts(data, config.episode_len, 50):
+        obs = env.reset(start)
+        assert obs.shape == (6,)
+        done = False
+        steps = 0
+        while not done:
+            obs, reward, done, info = env.step(float(rng.random()), float(rng.random()))
+            assert abs(info["inv"]) <= config.omega + 1e-9 or done
+            assert np.isfinite(reward)
+            steps += 1
+        assert steps == config.episode_len
+        assert env.shares == 0 and env.inv == 0
+        assert np.isfinite(env.cash)
+
+
+def test_quotes_are_tick_aligned_post_only_and_respect_the_touch() -> None:
+    data = with_features([session_tape()])
+    start = episode_starts(data, 30, 50)[0]
+    rng = np.random.default_rng(1)
+    for touch_floor in (True, False):
+        env = L3MarketMakingEnv(data, L3EnvConfig(touch_floor=touch_floor, max_bias=0.2))
+        env.reset(start)
+        for shares in (0, 500, -500):
+            env.shares = shares
+            for _ in range(50):
+                bid, ask = env.quote_prices(float(rng.random()), float(rng.random()))
+                assert bid % TICK == 0 and ask % TICK == 0 and bid < ask
+                assert bid < data.ask_i[start] and ask > data.bid_i[start]
+                if touch_floor:
+                    assert bid <= data.bid_i[start] and ask >= data.ask_i[start]
+
+
+def test_queue_rule_never_fills_more_than_the_touch_rule_in_one_step() -> None:
+    data = with_features([session_tape(5)])
+    queue = L3MarketMakingEnv(data, L3EnvConfig(fill_mode="queue", crossing_adds=False))
+    touch = L3MarketMakingEnv(data, L3EnvConfig(fill_mode="touch"))
+    seen_gap = False
+    for start in range(60, len(data) - 31):
+        if not data.valid[start : start + 2].all():
+            continue
+        queue.reset(start)
+        touch.reset(start)
+        _, _, _, q = queue.step(0.0, 0.0)
+        _, _, _, t = touch.step(0.0, 0.0)
+        assert q["bought"] <= t["bought"] and q["sold"] <= t["sold"]
+        seen_gap = seen_gap or q["bought"] < t["bought"] or q["sold"] < t["sold"]
+    assert seen_gap  # the optimistic rule really does fill more on this tape
+
+
+def test_kept_quote_keeps_its_place_and_requote_goes_to_the_back() -> None:
+    def flow(market: SyntheticMarket) -> None:
+        market.submit(OPEN + 100, BID, PX - TICK, 200)  # joins behind a quote from row 0
+        market.submit(OPEN + 200, ASK, PX - TICK, 300, ioc=True)  # clears the 300 ahead
+        market.submit(OPEN + SECOND + 100, ASK, PX - TICK, 100, ioc=True)  # next in line
+
+    data = with_features([small_book(flow)])
+    kept = L3MarketMakingEnv(data, QUOTE_AT_TOUCH)
+    kept.reset(0)
+    _, _, _, first = kept.step(0.0, 1.0)
+    _, _, _, second = kept.step(0.0, 1.0)
+    assert first["bought"] == 0 and second["bought"] == 100
+    assert kept.stats["kept_quotes"] >= 1
+
+    fresh = L3MarketMakingEnv(data, QUOTE_AT_TOUCH)
+    fresh.reset(1)  # first quotes at row 1: now behind the 200 that arrived meanwhile
+    _, _, _, late = fresh.step(0.0, 1.0)
+    assert late["bought"] == 0
+    assert fresh.stats["queue_ahead_sum"] == 200 + 300  # displayed bid and ask queues
+
+
+def test_partial_fills_are_accounted_in_shares() -> None:
+    def flow(market: SyntheticMarket) -> None:
+        market.submit(OPEN + 100, BID, PX - TICK, 500)
+        market.submit(OPEN + 200, ASK, PX - TICK, 340, ioc=True)  # 300 ahead, 40 for us
+
+    data = with_features([small_book(flow)])
+    env = L3MarketMakingEnv(data, QUOTE_AT_TOUCH)
+    env.reset(0)
+    _, _, _, info = env.step(0.0, 1.0)
+    assert info["bought"] == 40 and env.shares == 40
+    assert env.inv == pytest.approx(0.4)
+    assert env.cash == pytest.approx(-40 * 99.99)
+    assert info["volume"] == pytest.approx(40 * 99.99)
+
+
+def test_latency_keeps_the_new_quote_out_of_early_trades() -> None:
+    def flow(market: SyntheticMarket) -> None:
+        market.submit(OPEN + 100, BID, PX - TICK, 200)
+        market.submit(OPEN + 200, ASK, PX - TICK, 400, ioc=True)
+
+    data = with_features([small_book(flow)])
+    fast = L3MarketMakingEnv(data, QUOTE_AT_TOUCH)
+    fast.reset(0)
+    assert fast.step(0.0, 1.0)[3]["bought"] == 100
+    from dataclasses import replace
+
+    slow = L3MarketMakingEnv(data, replace(QUOTE_AT_TOUCH, latency_ns=150))
+    slow.reset(0)
+    assert slow.step(0.0, 1.0)[3]["bought"] == 0  # the 200 arrived first and took the print
+
+
+def test_closing_crosses_the_spread_and_pays_the_fee() -> None:
+    def flow(market: SyntheticMarket) -> None:
+        market.submit(OPEN + 100, ASK, PX - 2 * TICK, 400, ioc=True)  # trades through 99.99
+        market.submit(OPEN + 200, BID, PX - TICK, 300)  # bid side comes back
+
+    data = with_features([small_book(flow)])
+    for close, fee in (("touch", 0.003), ("mid", 0.0)):
+        from dataclasses import replace
+
+        config = replace(
+            QUOTE_AT_TOUCH, fill_mode="touch", terminal_close=close, taker_fee=fee, episode_len=1
+        )
+        env = L3MarketMakingEnv(data, config)
+        env.reset(0)
+        _, _, done, info = env.step(0.0, 1.0)
+        assert done and info["bought"] == 100 and env.shares == 0
+        exit_price = 99.99 if close == "touch" else 100.00
+        assert env.cash == pytest.approx(100 * (exit_price - 99.99) - 100 * fee)
+
+    env = L3MarketMakingEnv(data, replace(QUOTE_AT_TOUCH, fill_mode="touch", taker_fee=0.003))
+    env.reset(0)
+    env.step(0.0, 1.0)
+    _, _, _, info = env.step(0.0, 0.0, close_position=True)
+    assert env.shares == 0 and info["volume"] == pytest.approx(100 * 99.99)
+    assert env.cash == pytest.approx(-0.3)
+
+
+def test_inventory_cap_stops_quoting_that_side() -> None:
+    data = with_features([session_tape(5)])
+    env = L3MarketMakingEnv(data, L3EnvConfig(fill_mode="touch", omega=1, episode_len=30))
+    env.reset(episode_starts(data, 30, 50)[0])
+    for _ in range(29):
+        _, _, _, info = env.step(0.0, 0.0)
+        assert abs(info["inv"]) <= 1
+
+
+def test_reset_rejects_episode_past_session_and_bad_config() -> None:
+    tapes = [session_tape(1, day="20000101"), session_tape(2, day="20000102")]
+    data = with_features(tapes)
+    env = L3MarketMakingEnv(data, L3EnvConfig())
+    boundary = data.segments()[0][1]
+    with pytest.raises(ValueError):
+        env.reset(boundary - 10)
+    with pytest.raises(ValueError):
+        env.reset(len(data) - 5)
+    with pytest.raises(ValueError):
+        L3EnvConfig(fill_mode="optimistic")
+    with pytest.raises(ValueError):
+        L3EnvConfig(trade_unit=0)
+    with pytest.raises(ValueError):
+        L3MarketMakingEnv(build_model_data(tapes), L3EnvConfig())
+
+
+def test_legacy_frames_match_the_earlier_column_layout() -> None:
+    pytest.importorskip("pandas")
+    tape = session_tape()
+    snapshots, ticks = legacy_frames(tape, "XYZ")
+    for column in ("timestamp", "mid_price", "best_bid", "best_ask", "lob_imbalance"):
+        assert column in snapshots
+    assert "XYZ.bid_price_1" in snapshots and "XYZ.ask_size_10" in snapshots
+    assert (snapshots["XYZ.bid_price_1"] < snapshots["XYZ.ask_price_1"]).all()
+    assert snapshots["lob_imbalance"].abs().max() <= 1
+    assert set(ticks["side"].unique()) <= {-1, 1}
+    assert len(ticks) == sum(1 for qty in tape.exec_qty if qty)
+    assert snapshots["time_ns"].dtype.kind == "i"  # integer nanoseconds preserved
+
+
+def test_run_cli_refuses_output_inside_repository(tmp_path: Path) -> None:
+    pytest.importorskip("torch")
+    pytest.importorskip("paper_replication")
+    from marketmaker.model.run import main
+
+    with pytest.raises(SystemExit):
+        main(["--synthetic", "--out", str(Path(__file__).resolve().parents[1] / "outputs" / "x")])
+    with pytest.raises(SystemExit):
+        main(["--out", str(tmp_path / "x")])
+
+
+def test_bridge_trains_reference_agents_on_the_queue_environment(tmp_path: Path) -> None:
+    pytest.importorskip("torch")
+    exp4 = pytest.importorskip("paper_replication.rl.tickfill.exp4")
+    from marketmaker.model.bridge import exp4_bound, run_experiment
+    from marketmaker.model.run import synthetic_tapes
+
+    before = {
+        name: getattr(exp4, name) for name in ("EPISODE_LEN", "TRADE_UNIT", "QuoteThroughEnv")
+    }
+    tapes = synthetic_tapes(sessions=2, seconds=400)
+    config = L3EnvConfig(max_spread=0.04, episode_len=20)
+    summary = run_experiment(
+        tapes, config, tmp_path / "run", cppo_updates=1, ddqn_steps=1100, test_sessions=1
+    )
+    assert summary["backbone"].startswith("random-init")
+    assert summary["trained_under"] == "queue"
+    assert set(summary["results"]) == {"queue", "touch", "cross"}
+    for table in summary["results"].values():
+        assert set(table) == {
+            "C-PPO", "D-DQN", "Random", "Fixed(15%)", "Fixed(50%)", "Fixed(100%)", "AS",
+        }  # fmt: skip
+        assert all(np.isfinite(m["pnl_mean_usd"]) for m in table.values())
+    assert (tmp_path / "run" / "metrics.json").exists()
+    # The reference module is left exactly as it was.
+    assert before == {name: getattr(exp4, name) for name in before}
+    data = with_features(tapes)
+    with exp4_bound(data, config) as bound:
+        assert bound.EPISODE_LEN == 20 and bound.TRADE_UNIT == 100
+        assert isinstance(bound.QuoteThroughEnv(None, "tick"), L3MarketMakingEnv)
+    assert exp4.EPISODE_LEN == before["EPISODE_LEN"]
