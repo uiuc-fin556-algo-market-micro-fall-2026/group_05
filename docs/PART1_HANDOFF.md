@@ -101,18 +101,28 @@ import pyarrow.dataset as ds
 
 date = "2025-03-18"
 symbol = "AAPL"
-session = "<session_id from this date's rows>"
+snapshot_path = os.path.join(
+    os.environ["PRIVATE_DATASET_ROOT"], f"date={date}", "lob_snapshots"
+)
+snapshot_dataset = ds.dataset(snapshot_path, format="parquet", partitioning="hive")
+session_ids = snapshot_dataset.to_table(columns=["session_id"])["session_id"].unique().to_pylist()
+session = os.environ["SESSION_ID"]  # choose a value from session_ids
+assert session in session_ids
 path = os.path.join(os.environ["PRIVATE_DATASET_ROOT"], f"date={date}", "mbo_events")
 dataset = ds.dataset(path, format="parquet", partitioning="hive")
 predicate = (ds.field("symbol") == symbol) & (ds.field("session_id") == session)
+event_count = 0
 for batch in dataset.to_batches(filter=predicate, batch_size=100_000):
     # The single date part file is persisted in event_index/record_index order.
     for row in batch.to_pylist():
-        consume(row)  # keep state scoped to (date, session, symbol, instrument_id)
+        assert row["symbol"] == symbol and row["session_id"] == session
+        event_count += 1  # replace with the order-queue update for Part 2
+print(f"selected MBO event rows: {event_count}")
 ```
 
-Resolve the session ID from a small initial scan of the date's `session_id` column or
-its local validation report; do not assume a hard-coded key is portable between dates.
+The example obtains synthetic session keys from that date's comparatively small
+snapshot table. The validation report's transport-session IDs are not these synthetic
+keys. Do not assume a hard-coded session key is portable between dates.
 
 ## Snapshot contract (Part 3)
 
@@ -163,12 +173,21 @@ import os
 import pyarrow.dataset as ds
 
 date = "2025-03-18"
+symbol = "AAPL"
+session = os.environ["SESSION_ID"]
 path = os.path.join(os.environ["PRIVATE_DATASET_ROOT"], f"date={date}", "lob_snapshots")
 dataset = ds.dataset(path, format="parquet", partitioning="hive")
-predicate = (ds.field("symbol") == "AAPL") & ds.field("observation_suitable")
+predicate = (
+    (ds.field("symbol") == symbol)
+    & (ds.field("session_id") == session)
+    & ds.field("observation_suitable")
+)
+snapshot_count = 0
 for batch in dataset.to_batches(filter=predicate, batch_size=10_000):
     for row in batch.to_pylist():
-        consume_snapshot(row)  # build windows only after checking continuity/cutoffs
+        assert row["symbol"] == symbol and row["session_id"] == session
+        snapshot_count += 1  # build windows only after checking continuity/cutoffs
+print(f"suitable snapshot rows: {snapshot_count}")
 ```
 
 ## Reproduction and interrupted runs
