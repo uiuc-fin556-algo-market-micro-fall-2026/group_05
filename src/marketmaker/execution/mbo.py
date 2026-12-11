@@ -252,12 +252,39 @@ def _dataset(root: Path, session: str, table: str) -> tuple[Any, Any]:
     return ds, ds.dataset(str(path), format="parquet", partitioning="hive")
 
 
-def _iter(dataset: Any, columns: tuple[str, ...], predicate: Any, batch_size: int) -> Iterator:
-    for batch in dataset.to_batches(columns=list(columns), filter=predicate, batch_size=batch_size):
-        names = batch.schema.names
-        lists = [batch.column(i).to_pylist() for i in range(batch.num_columns)]
-        for values in zip(*lists, strict=True):
-            yield dict(zip(names, values, strict=True))
+def _iter(
+    dataset: Any, columns: tuple[str, ...], symbol: str, session_id: str, batch_size: int
+) -> Iterator[dict[str, Any]]:
+    """Rows of one symbol-session, read one row group at a time, in file order.
+
+    A filtered ``Dataset.to_batches`` scan reads ahead and decodes many row groups of
+    the whole date file at once: about 4.5 GB peak to stream one symbol out of a 0.6 GB
+    file. Reading each file's row groups in turn and filtering in Arrow keeps the peak
+    near one row group (1.4 GB for the largest date, 47.5M rows of one symbol). Files
+    are read in sorted path order and the caller still checks that ``event_index``
+    increases. ``symbol`` and ``session_id`` must be stored columns, as Part 1 writes
+    them, not only hive partition keys.
+    """
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+
+    for path in sorted(dataset.files):
+        reader = pq.ParquetFile(path)
+        batches = reader.iter_batches(
+            batch_size=batch_size, columns=list(columns), use_threads=False
+        )
+        for batch in batches:
+            mask = pc.and_(
+                pc.equal(batch.column("symbol"), symbol),
+                pc.equal(batch.column("session_id"), session_id),
+            )
+            batch = batch.filter(mask)
+            if not batch.num_rows:
+                continue
+            names = batch.schema.names
+            lists = [batch.column(i).to_pylist() for i in range(batch.num_columns)]
+            for values in zip(*lists, strict=True):
+                yield dict(zip(names, values, strict=True))
 
 
 def list_session_ids(root: Path, session: str, symbol: str) -> list[str]:
@@ -282,14 +309,12 @@ def resolve_session_id(root: Path, session: str, symbol: str, session_id: str | 
 def iter_mbo_rows(
     root: Path, session: str, symbol: str, session_id: str, *, batch_size: int = 100_000
 ) -> Iterator[dict[str, Any]]:
-    ds, dataset = _dataset(root, session, "mbo_events")
-    predicate = (ds.field("symbol") == symbol) & (ds.field("session_id") == session_id)
-    return _iter(dataset, EVENT_COLUMNS, predicate, batch_size)
+    _, dataset = _dataset(root, session, "mbo_events")
+    return _iter(dataset, EVENT_COLUMNS, symbol, session_id, batch_size)
 
 
 def iter_snapshot_rows(
     root: Path, session: str, symbol: str, session_id: str, *, batch_size: int = 10_000
 ) -> Iterator[dict[str, Any]]:
-    ds, dataset = _dataset(root, session, "lob_snapshots")
-    predicate = (ds.field("symbol") == symbol) & (ds.field("session_id") == session_id)
-    return _iter(dataset, SNAPSHOT_COLUMNS, predicate, batch_size)
+    _, dataset = _dataset(root, session, "lob_snapshots")
+    return _iter(dataset, SNAPSHOT_COLUMNS, symbol, session_id, batch_size)
