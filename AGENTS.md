@@ -8,15 +8,18 @@ formal requirements. The approved group proposal and syllabus were not supplied.
 
 ## Current boundary
 
-The foundation includes configuration, value types, arithmetic, bounded inventory,
-streaming PCAP, Ethernet/UDP and MoldUDP64 framing, an ITCH 5.0 decoder, MBO replay,
-snapshots, and a separate trade/correction tape. Synthetic end-to-end tests exist; real
-session validation and final instrument selection remain required. There is no feature
-model, simulator, strategy, training or empirical evaluation. The original design
-reference described a BTC/USDT market maker; preserve its separation
-of book observations from later trades used for execution, its frozen CNN/attention
-features, inventory state and two normalized quoting actions. Its exact C-PPO and
-model code are unverified. Settings remain provisional, not market constants.
+Part 1 is implemented for pcapmbo 0.1.0 with five validated XNAS dates and AAPL,
+NVDA, and TSLA order-level events, reconstructed LOBs, separate trade tapes, causal
+snapshots, and aggregate manifests. The Python ITCH implementation remains a
+reference/fallback. April 7 has clean book checks and all files processed but no
+observed end-of-session marker; do not claim verified session closure. Exact Parquet
+contracts and results are in `docs/PART1_HANDOFF.md` and `docs/PART1_VALIDATION.md`.
+
+There is no feature model, simulator, strategy, training, or empirical evaluation.
+The original design reference described a BTC/USDT market maker; preserve its separation
+of book observations from later trades used for execution, its provisional CNN/attention
+features, inventory state and two normalized quoting actions. Its exact C-PPO and model
+code are unverified. Settings remain research assumptions, not market constants.
 
 Intended layers: Market Data → Order Book → Features → Environment → Policy →
 Evaluation, with a distinct future-trade execution path into the environment.

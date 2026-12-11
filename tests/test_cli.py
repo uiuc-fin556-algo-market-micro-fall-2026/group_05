@@ -2,7 +2,10 @@ import json
 import subprocess
 import sys
 
+import pytest
+
 import marketmaker
+from marketmaker.data.mbo_pipeline import MboPipelineError, replay_dates
 
 
 def run_cli(*args):
@@ -19,7 +22,26 @@ def test_help_and_import():
     result = run_cli("--help")
     assert result.returncode == 0
     assert "show-config" in result.stdout
+    assert "--workers" in result.stdout
     assert "train" not in result.stdout
+
+
+def test_mbo_date_workers_must_be_positive(tmp_path):
+    with pytest.raises(MboPipelineError, match="workers must be positive"):
+        replay_dates(tmp_path, tmp_path / "output", dates=["20250318"], workers=0)
+
+
+def test_mbo_refuses_existing_date_output_for_single_worker(tmp_path):
+    output = tmp_path / "output"
+    date_output = output / "date=2025-03-18"
+    date_output.mkdir(parents=True)
+    marker = date_output / "keep.txt"
+    marker.write_text("existing data")
+
+    with pytest.raises(MboPipelineError, match="selected date output directories must be new"):
+        replay_dates(tmp_path, output, dates=["20250318"], workers=1)
+
+    assert marker.read_text() == "existing data"
 
 
 def test_doctor_and_show_config(tmp_path):

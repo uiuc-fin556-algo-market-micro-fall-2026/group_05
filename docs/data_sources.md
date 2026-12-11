@@ -8,7 +8,17 @@ rules. Actual data and generated row-level datasets stay outside Git. Detailed p
 inventories remain in an authorized local location. External-AI transmission requires
 separate authorization even when findings may be published.
 
-## Container and XNAS adapter
+## Primary XNAS pcapmbo path
+
+`build-mbo` uses pinned `pcapmbo[arrow]==0.1.0` to stream order-level records,
+statistics, and snapshots for the five validated dates. Its exact Parquet contracts,
+known normalization losses, validation boundary, and consumer examples are documented
+in [PART1_HANDOFF.md](PART1_HANDOFF.md). April 7 has no observed end-of-session
+marker and remains flagged as incomplete session coverage. pcapmbo normalization does
+not retain raw transport session IDs, trade match IDs/correction linkage, all
+administrative messages, or exact P/Q/printable-C source distinctions.
+
+## Python ITCH reference/fallback adapter
 
 The bounded `marketmaker inventory` command records filesystem metadata only and reads
 no file contents. Its output belongs outside the checkout. `PcapReader` streams
@@ -24,25 +34,37 @@ integer units of 1e-4; quantities remain integer shares. Symbol-to-locate mappin
 from Stock Directory messages; locate codes are session/day-specific and must not be
 carried across sessions. Mold sequence numbers count messages, not packets; the adapter
 checks continuity per transport session and recognizes zero-count heartbeats and the
-0xFFFF end-of-session marker. Aggressor side stays unknown.
+0xFFFF end-of-session marker. For displayed E/C executions, resting side is read from
+the referenced order and aggressor side is explicitly marked as inferred opposite
+side; for non-displayed and cross trades aggressor side stays unknown.
 
 The market-by-order book handles add (A/F), execute (E/C), cancel (X), delete (D), and
-replace (U). It becomes valid only after the configured initial message sequence and
-ITCH start-of-messages event. Gaps, malformed events, unknown references and crossed or
-one-sided books prevent valid snapshots. A midstream reconstruction is never marked
-valid. The separate tape records displayed executions (E/C), non-displayed trades (P),
-and breaks (B); cross trades (Q) are counted separately and omitted from the continuous
-tape. ITCH order side is not treated as aggressor side.
+replace (U), with one resting-quantity reduction per execution message. It becomes
+reconstruction-valid only after the expected initial sequence and first ITCH
+start-of-messages event. That integrity state is separate from observation suitability:
+empty, one-sided, locked, or crossed books carry explicit market-state/reason codes and
+are not valid model observations. Gaps, malformed messages and unknown references
+permanently invalidate the session book; a later marker does not recover missing state.
+The separate tape records displayed executions (E and printable C), non-displayed
+trades (P), cross/auction messages (Q) as non-continuous activity, and trade breaks (B)
+as corrections. Non-printable C executions remain in the order event stream and reduce
+the displayed order once, but do not create a duplicate tape print. Known displayed
+resting side is derived from the book; aggressor side is marked as inferred opposite
+side. Non-displayed and cross-trade aggressor side remains unknown.
 
 The `replay-itch` CLI writes `events.jsonl`, `snapshots.jsonl`, `trades.jsonl`, and
 `validation.json` only under a caller-selected directory outside both repository and
-source root. It defaults to 10 levels and 10-second buckets. A snapshot is taken at the
-first observed update in a bucket and stores the message sequence and capture-time
-cutoff. Trade rows remain separate; downstream execution intervals must use only later
-sequence rows before the next cutoff, scoped to the same transport session. This is an
-event-order cutoff, not proof that capture time equals actual availability time. Resolve
-clock alignment before making real-time causality claims. Trade breaks are explicit
-correction rows keyed by match ID. Normalized events include `event_valid`,
+source root. `events.jsonl` retains the selected instrument's events plus global events
+without an instrument locator; session-wide message counts remain in the validation
+summary. It defaults to 10 levels and 10-second sampling. Snapshot observation times
+are aligned to the exchange-time grid; the book is sampled before applying the first
+event at or after a grid cutoff. Rows include the last applied message sequence, capture
+time of the last applied event, and staleness. This is causal in the exchange-time domain,
+not proof that capture time equals actual availability time; it is not a capture-time
+reconstruction. Trade rows remain separate; downstream execution intervals must use
+only later sequence rows before the next cutoff, scoped to the same transport session.
+Resolve clock alignment before making real-time availability claims. Trade breaks are
+explicit correction rows keyed by match ID. Normalized events include `event_valid`,
 `book_valid_after_event`, capture time and transport session. Trade rows include
 `book_valid_before_event` and `referenced_order_valid`; trade IDs and correction IDs stay
 separate. Packet-limited output is marked incomplete.
@@ -65,10 +87,11 @@ recovery rules or order-book model are guessed. Obtain the historical schema and
 configuration through an authorized CME source, then verify instrument definitions,
 price/quantity scales, incremental updates, recovery snapshots and session boundaries.
 
-The current primary implementation candidate is XNAS because documented ITCH 5.0
-messages provide market-by-order events. Selection of an actual instrument/session still
-depends on a bounded, initialized, continuous real-data replay and useful depth/trades.
-Do not infer research suitability from a few packets or filenames.
+The completed primary XNAS dataset covers AAPL, NVDA, and TSLA on five trading dates;
+aggregate validation is in [PART1_VALIDATION.md](PART1_VALIDATION.md). The Python
+decoder remains a reference/fallback, not the backend used for those outputs. These
+data validations do not establish strategy profitability or actual policy-time
+availability.
 
 ## Official protocol references
 

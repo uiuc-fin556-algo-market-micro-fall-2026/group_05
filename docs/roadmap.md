@@ -1,42 +1,39 @@
-# Development roadmap
+# Project roadmap
 
-The project implements a tested XNAS ITCH 5.0 replay path. The actual-data gate remains
-bounded: choose a single instrument/session only after initialization, continuity, depth
-and trade checks pass. No simulator, policy or RL work is in scope for this handoff.
+The group divides work into three components. Part 1 is implemented and handed off;
+Parts 2 and 3 remain team work. Do not treat proposed research settings as finalized.
 
-## Phase 1 — Foundation
+## Part 1 — historical market data (complete)
 
-Configuration, domain values, arithmetic, diagnostics, CI, docs and synthetic checks.
+The pcapmbo-first XNAS pipeline generated and validated five date-scoped Parquet
+datasets for AAPL, NVDA, and TSLA. It includes order-level events, a separate
+normalized trade tape, reconstructed books, and causal 10-second snapshots. See
+[the Part 1 handoff](PART1_HANDOFF.md) and
+[aggregate validation](PART1_VALIDATION.md). April 7 has clean reported book checks
+and complete input-file processing, but no end-of-session marker; session coverage is
+not verified for that date.
 
-## Phase 2 — Data discovery
+## Part 2 — order queue and execution simulation
 
-Bounded local discovery identified XNAS capture framing consistent with Ethernet/VLAN,
-IPv4/UDP, MoldUDP64 and ITCH 5.0. GLBX packets look CME MDP/SBE framed, but exact schema
-and template semantics are unresolved. A neighboring personal parser was not verified
-as an approved course tool and was not reused. Actual coverage and source-specific
-inventory stay outside Git; publish only permitted aggregate findings.
+Implement queue state from the chronological MBO event contract, using a verified
+initialized state before each episode. Apply normalized resting-order `C` rows once;
+`T` and `F` are informational book rows. Use the later trade tape only on the execution
+path, document queue/latency/impact/fee assumptions, and do not claim that a market
+print guarantees a hypothetical fill. See the handoff's runnable event-batch example.
 
-## Phase 3 — Parsing and book reconstruction
+## Part 3 — features, RL, and evaluation
 
-The implemented XNAS command parses a configured session, normalizes ITCH messages,
-tracks sequence integrity, replays market-by-order changes, writes validity-gated top-K
-snapshots, and creates a separate trade/correction tape and aggregate validation report.
-Synthetic end-to-end tests pass. Run a bounded actual session before selecting an
-instrument or claiming useful research coverage. GLBX support waits for the matching
-historical schema and independent validation.
+Agree team-wide on provisional observation windows, inventory and actions, accounting,
+training/validation/test splits, baselines, and uncertainty analysis. Keep policy
+observations free of later executions. The suggested chronological split is documented
+in the handoff and remains a recommendation. Fit all preprocessing on training data
+only; do not cross dates, split boundaries, sessions, or invalid intervals.
 
-## Phase 4 — Research environment (not authorized here)
+## Shared open questions
 
-Future work: causal features, environment accounting, quote lifecycle, fill assumptions,
-and non-RL baselines. Keep observations separate from subsequent execution events.
-
-## Phase 5 — Models and evaluation (not authorized here)
-
-Verify the intended backbone and C-PPO details; then decide on training, baselines,
-chronological splits and robust evaluation under the course proposal.
-
-## Phase 6 — Research deliverables
-
-Formal rubric, report/presentation and contribution expectations remain unresolved.
-Apply current data-use policy; do not modify the official course repository without a
-new explicit instruction.
+Confirm course proposal/rubric and data-sharing permission; establish actual availability
+clock and exchange-calendar treatment; determine whether April 7 needs additional
+end-boundary evidence for the planned stress-test episodes; agree execution and
+accounting assumptions; verify any desired C-PPO or pretrained-model implementation
+rights. GLBX/CME remains unsupported without the matching historical SBE schema and
+verified semantics. No profitability or empirical policy result has been measured.

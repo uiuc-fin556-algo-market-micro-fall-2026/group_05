@@ -1,8 +1,7 @@
 # University VM setup
 
-No VM was accessed during Phase 1. Guacamole provides remote access to the university
-machine; run commands in its terminal. Confirm approved authentication, installation,
-network and AI/data policies before using hosted assistance on private material.
+Use Guacamole to access the approved university VM. Confirm approved authentication,
+installation, network and data-use policies before handling the private dataset.
 
 ```bash
 git clone https://github.com/amaank3/fin556-group5-market-making.git
@@ -10,25 +9,23 @@ cd fin556-group5-market-making
 python3 --version
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e ".[dev]"
-make lint
-make test
-make doctor
+python -m pip install -e ".[dev,market-data]"
+make PYTHON=.venv/bin/python lint test doctor
 sh scripts/vm_preflight.sh
 cp configs/vm.example.toml configs/local.toml
 ```
 
-The private clone needs an approved credential helper or SSH authentication. Never
-paste tokens into clone URLs, tracked files, logs or chat. The private
-personal remote was created and its foundation commit verified during Phase 1.
+Use an approved credential helper or SSH authentication for the private clone. Never
+paste tokens into clone URLs, tracked files, logs or chat.
 
 Python 3.10 and newer are supported. Python 3.10 installation uses conditional
 `tomli`; Python 3.11+ uses `tomllib`. Use a project environment without changing
 shared system Python or requiring admin access. Do not assume outbound networking,
 a GPU, package access or spare disk space. For restricted networking, ask course IT
 for an approved code-transfer method and offline wheelhouse; install with
-`python -m pip install --no-index --find-links /APPROVED_WHEELHOUSE -e ".[dev]"`.
-The wheelhouse needs build requirements as well as development dependencies. Do not
+`python -m pip install --no-index --find-links /APPROVED_WHEELHOUSE -e ".[dev,market-data]"`.
+The wheelhouse needs build requirements, development tools, pcapmbo 0.1.0, and
+compatible PyArrow dependencies. Do not
 bypass network restrictions. A permitted `git bundle` can transfer code history
 without data if GitHub cloning is unavailable.
 
@@ -48,8 +45,8 @@ After confirming the authorized root, generate a bounded metadata inventory with
 opening file contents:
 
 ```bash
-marketmaker inventory --root /AUTHORIZED/DATA/ROOT \
-  --output "$HOME/fin556-group5-private/inventories/current.json" \
+marketmaker inventory --root "$AUTHORIZED_DATA_ROOT" \
+  --output "$PRIVATE_OUTPUT_DIR/inventories/current.json" \
   --max-entries 100000 --max-depth 32
 ```
 
@@ -57,11 +54,17 @@ The command refuses output paths inside the repository, does not follow symlinks
 refuses to overwrite an existing report. Review it locally; share only permitted
 aggregate findings, and verify AI-sharing authorization first.
 
-For the XNAS pipeline, choose a locally authorized session and symbol, then run:
+For the primary five-date Part 1 pipeline, use the reproducible command in README.md
+with authorized roots and a fresh output directory. Existing date output directories
+are refused in both serial and parallel modes; an interrupted date requires a new
+output root. The completed dataset and aggregate report are described in
+`docs/PART1_HANDOFF.md` and `docs/PART1_VALIDATION.md`.
+
+The Python reference/fallback replay command remains available for a bounded session:
 
 ```bash
-marketmaker replay-itch --root /AUTHORIZED/db_pcaps --session YYYYMMDD \
-  --symbol SYMBOL --output /LOCAL/OUTSIDE/REPO/run --expected-first-sequence 1 \
+marketmaker replay-itch --root "$AUTHORIZED_DATA_ROOT" --session YYYYMMDD \
+  --symbol SYMBOL --output "$PRIVATE_OUTPUT_DIR/run" --expected-first-sequence 1 \
   --depth 10 --sample-seconds 10 --packet-limit 100000
 ```
 

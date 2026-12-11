@@ -11,13 +11,22 @@ from pathlib import Path
 
 from marketmaker.config import load_config
 from marketmaker.data.itch_pipeline import PipelineError, replay_itch
+from marketmaker.data.mbo_pipeline import (
+    MboPipelineError,
+    default_dates,
+    default_symbols,
+    replay_dates,
+)
+from marketmaker.data.pcapmbo_adapter import PcapMboUnavailable
 from marketmaker.inventory import write_inventory
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="FIN 556 Group 5 research tooling")
     parser.add_argument("--config", type=Path, help="TOML config; relative paths use its directory")
-    parser.add_argument("command", choices=("doctor", "show-config", "inventory", "replay-itch"))
+    parser.add_argument(
+        "command", choices=("doctor", "show-config", "inventory", "replay-itch", "build-mbo")
+    )
     parser.add_argument("--root", type=Path, help="explicitly authorized local data root")
     parser.add_argument("--output", type=Path, help="local output path outside the repository")
     parser.add_argument("--max-entries", type=int, default=100_000)
@@ -28,6 +37,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sample-seconds", type=int, default=10)
     parser.add_argument("--packet-limit", type=int, help="bound a smoke run; output is incomplete")
     parser.add_argument("--expected-first-sequence", type=int, default=1)
+    parser.add_argument("--dates", nargs="+", help="YYYYMMDD session partitions")
+    parser.add_argument("--symbols", nargs="+", help="symbols; defaults to AAPL NVDA TSLA")
+    parser.add_argument("--batch-size", type=int, default=100_000)
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="independent date workers; parallel mode writes isolated date directories",
+    )
+    parser.add_argument("--file-limit", type=int, help="bounded smoke run, not full-day output")
     args = parser.parse_args(argv)
     try:
         config = load_config(args.config)
@@ -64,6 +83,43 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(f"replay failed ({type(exc).__name__}): {exc}")
         json.dump(summary, sys.stdout, indent=2)
         print()
+        return 0
+    if args.command == "build-mbo":
+        if args.root is None or args.output is None:
+            parser.error("build-mbo requires --root and --output")
+        try:
+            reports = replay_dates(
+                args.root,
+                args.output,
+                dates=args.dates or list(default_dates()),
+                symbols=args.symbols or list(default_symbols()),
+                depth=args.depth,
+                sample_seconds=args.sample_seconds,
+                batch_size=args.batch_size,
+                file_limit=args.file_limit,
+                workers=args.workers,
+            )
+        except (OSError, MboPipelineError, PcapMboUnavailable, ValueError) as exc:
+            parser.error(f"pcapmbo replay failed ({type(exc).__name__})")
+        print(
+            json.dumps(
+                [
+                    {
+                        "date": report["date"],
+                        "symbols": report["symbols_requested"],
+                        "counts": report["counts"],
+                        "validation_status": (
+                            "VALIDATED"
+                            if report["counts"]["date_integrity_clean"]
+                            and report["counts"]["session_coverage_complete"]
+                            else "PARTIAL"
+                        ),
+                    }
+                    for report in reports
+                ],
+                indent=2,
+            )
+        )
         return 0
     if args.command == "show-config":
         result = asdict(config)

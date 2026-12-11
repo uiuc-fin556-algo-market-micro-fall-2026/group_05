@@ -45,6 +45,8 @@ class ItchEvent:
     symbol: str | None = None
     system_event: str | None = None
     broken_match_id: int | None = None
+    printable: bool | None = None
+    cross_type: str | None = None
 
 
 # Fixed message lengths from TotalView-ITCH 5.0. Unknown types remain skippable
@@ -149,6 +151,12 @@ def decode_itch(data: bytes, sequence: int) -> ItchEvent:
         )
     if kind in "EC":
         price = _u(data, 32, 4) if kind == "C" else None
+        printable = None
+        if kind == "C":
+            printable_flag = chr(data[31])
+            if printable_flag not in ("Y", "N"):
+                raise DecodeError("invalid printable flag in ITCH C message")
+            printable = printable_flag == "Y"
         return ItchEvent(
             kind,
             sequence,
@@ -158,6 +166,7 @@ def decode_itch(data: bytes, sequence: int) -> ItchEvent:
             quantity=_u(data, 19, 4),
             price_1e4=price,
             match_id=_u(data, 23, 8),
+            printable=printable,
         )
     if kind == "X":
         return ItchEvent(
@@ -194,9 +203,11 @@ def decode_itch(data: bytes, sequence: int) -> ItchEvent:
             sequence,
             timestamp,
             locate,
-            quantity=_u(data, 20, 8),
-            price_1e4=_u(data, 28, 4),
-            match_id=_u(data, 32, 8),
+            quantity=_u(data, 11, 8),
+            price_1e4=_u(data, 27, 4),
+            match_id=_u(data, 31, 8),
+            symbol=data[19:27].decode("ascii").strip(),
+            cross_type=chr(data[39]),
         )
     if kind == "B":
         return ItchEvent(
