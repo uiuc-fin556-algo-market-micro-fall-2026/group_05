@@ -203,10 +203,10 @@ tree. See [aggregate validation](PART1_VALIDATION.md) for the completed run.
 ## Authorized teammate access
 
 The current VM account has no visible course group membership or approved writable
-shared group workspace. `/student_work` is mounted read-only and the account has no
-supplemental group besides the generic `nogroup`; do not change home permissions or
-use a generally writable path to share data. Ask the VM/course administrator to
-provide: (1) an explicitly approved group-owned writable path, (2) the group name and
+shared group workspace. The university-provided student mount is read-only and the
+account has no supplemental group besides the generic `nogroup`; do not change home
+permissions or use a generally writable path to share data. Ask the VM/course
+administrator to provide: (1) an explicitly approved group-owned writable path, (2) the group name and
 authorized member list, (3) group/ACL and setgid setup with no world access, (4) quota
 and backup expectations, and (5) confirmation that this dataset may be shared under
 the university data-use terms. Until confirmed, teammates should generate the data
