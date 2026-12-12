@@ -101,9 +101,7 @@ import pyarrow.dataset as ds
 
 date = "2025-03-18"
 symbol = "AAPL"
-snapshot_path = os.path.join(
-    os.environ["PRIVATE_DATASET_ROOT"], f"date={date}", "lob_snapshots"
-)
+snapshot_path = os.path.join(os.environ["PRIVATE_DATASET_ROOT"], f"date={date}", "lob_snapshots")
 snapshot_dataset = ds.dataset(snapshot_path, format="parquet", partitioning="hive")
 session_ids = snapshot_dataset.to_table(columns=["session_id"])["session_id"].unique().to_pylist()
 session = os.environ["SESSION_ID"]  # choose a value from session_ids
