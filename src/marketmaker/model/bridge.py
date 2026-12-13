@@ -26,6 +26,7 @@ from marketmaker.model.dataset import L3ModelData, assign_split, build_model_dat
 from marketmaker.model.env import FILL_MODES, L3EnvConfig, L3MarketMakingEnv
 
 WINDOW = 50
+CHECKPOINT_FORMAT_NAME = "marketmaker-attn-lob-v1"  # mirrors attn_lob.CHECKPOINT_FORMAT
 
 _PATCHED = (
     "EPISODE_LEN",
@@ -82,26 +83,73 @@ def attach_features(
     """Compute frozen-backbone features for every row that has a full lookback.
 
     Windows are formed inside each session only. Rows without a full window keep zeros
-    and are never used as decision rows. Returns a label describing the backbone; with
-    ``checkpoint=None`` the backbone is randomly initialised, which is only good for
-    checking that the pipeline runs.
+    and are never used as decision rows. Returns a label describing the backbone.
+
+    A checkpoint written by :mod:`marketmaker.model.pretrain` loads the paper-aligned
+    network of :mod:`marketmaker.model.attn_lob` (64 features). Any other checkpoint is
+    treated as the earlier crypto-trained network from ``paper_replication`` (192
+    features) and is kept only for comparison. With ``checkpoint=None`` the
+    paper-aligned network is randomly initialised and the price scaling is fitted on
+    all rows given, which is only good for checking that the pipeline runs.
     """
+    import torch
+
+    state = None
+    if checkpoint is not None:
+        state = torch.load(checkpoint, map_location="cpu", weights_only=False)
+    ours = isinstance(state, dict) and state.get("format") == CHECKPOINT_FORMAT_NAME
+    if state is not None and not ours:
+        return _attach_legacy_features(data, state, window=window, device=device)
+
+    from marketmaker.model.attn_lob import (
+        AttnLOB,
+        fit_price_stats,
+        gather_windows,
+        scale_rows,
+        window_size_max,
+    )
+
+    torch.manual_seed(seed)
+    model = AttnLOB()
+    label = "random-init (pipeline check only)"
+    if state is not None:
+        if state.get("window") != window:
+            raise ValueError("checkpoint was trained with a different window length")
+        model.load_state_dict(state["state_dict"])
+        price_mean = np.asarray(state["price_mean"], dtype=np.float64)
+        price_std = np.asarray(state["price_std"], dtype=np.float64)
+        label = "attn-lob pretrained on fill tapes"
+    else:
+        price_mean, price_std = fit_price_stats(data.lob[data.valid])
+    model.to(device).eval()
+    features = np.zeros((len(data), model.embed_dim), dtype=np.float64)
+    for lo, hi in data.segments():
+        if hi - lo < window:
+            continue
+        scaled = torch.from_numpy(scale_rows(data.lob[lo:hi], price_mean, price_std)).to(device)
+        size_max = torch.from_numpy(window_size_max(data.lob[lo:hi], window)).to(device)
+        ends = torch.arange(window - 1, hi - lo, device=device)
+        with torch.no_grad():
+            for chunk in torch.split(ends, 1024):
+                out = model.forward_features(gather_windows(scaled, size_max, chunk, window))
+                first = lo + int(chunk[0])
+                features[first : first + len(chunk)] = out.cpu().numpy()
+    data.features = features
+    return label
+
+
+def _attach_legacy_features(data: L3ModelData, state: Any, *, window: int, device: str) -> str:
     import torch
     from paper_replication.features.lob_state import normalize_lob_state, rolling_windows
     from paper_replication.models.attn_lob import AttnLOB, AttnLOBConfig
 
-    torch.manual_seed(seed)
     model = AttnLOB(AttnLOBConfig(dropout=0.3))
-    label = "random-init (pipeline check only)"
-    if checkpoint is not None:
-        state = torch.load(checkpoint, map_location="cpu", weights_only=False)
-        if isinstance(state, dict):
-            for key in ("model_state_dict", "state_dict"):
-                if key in state:
-                    state = state[key]
-                    break
-        model.load_state_dict(state)
-        label = "checkpoint"
+    if isinstance(state, dict):
+        for key in ("model_state_dict", "state_dict"):
+            if key in state:
+                state = state[key]
+                break
+    model.load_state_dict(state)
     model.to(device).eval()
     features = np.zeros((len(data), model.embed_dim), dtype=np.float64)
     for lo, hi in data.segments():
@@ -115,7 +163,7 @@ def attach_features(
                 first = lo + window - 1 + start
                 features[first : first + len(out)] = out
     data.features = features
-    return label
+    return "legacy checkpoint (earlier network, not trained on this market)"
 
 
 def run_experiment(
@@ -130,6 +178,8 @@ def run_experiment(
     ddqn_steps: int = 150_000,
     train_frac: float = 0.8,
     test_sessions: int = 0,
+    val_dates: tuple[str, ...] = (),
+    test_dates: tuple[str, ...] = (),
     seed: int = 0,
     device: str = "cpu",
 ) -> dict[str, object]:
@@ -138,12 +188,19 @@ def run_experiment(
     Agents are trained under ``train_mode`` (default: ``config.fill_mode``) and the
     same trained agents and baselines are scored under every rule in ``fill_modes``,
     so differences between rules are differences in execution assumptions only.
-    Only aggregate metrics are written.
+    Whole dates named in ``val_dates`` are scored the same way and reported separately;
+    they are never trained on. Only aggregate metrics are written.
     """
     data = build_model_data(tapes)
     backbone = attach_features(data, checkpoint, device=device, seed=seed)
     assign_split(
-        data, config.episode_len, WINDOW, train_frac=train_frac, test_sessions=test_sessions
+        data,
+        config.episode_len,
+        WINDOW,
+        train_frac=train_frac,
+        test_sessions=test_sessions,
+        val_dates=val_dates,
+        test_dates=test_dates,
     )
     if not data.train_episode_starts or not data.test_episode_starts:
         raise ValueError("not enough valid rows for both training and test episodes")
@@ -151,13 +208,35 @@ def run_experiment(
     with exp4_bound(data, train_config) as exp4:
         cppo = exp4.train_cppo(data, seed=seed, updates=cppo_updates)
         ddqn = exp4.train_ddqn(data, seed=seed, total_steps=ddqn_steps)
-    results: dict[str, dict[str, dict[str, float]]] = {}
-    for mode in fill_modes:
-        with exp4_bound(data, replace(config, fill_mode=mode)) as exp4:
-            policies = exp4.make_policies(data, cppo, ddqn)
-            results[mode] = {
-                name: exp4.evaluate_policy(data, policy) for name, policy in policies.items()
-            }
+
+    def score() -> dict[str, dict[str, dict[str, float]]]:
+        table: dict[str, dict[str, dict[str, float]]] = {}
+        for mode in fill_modes:
+            with exp4_bound(data, replace(config, fill_mode=mode)) as exp4:
+                policies = exp4.make_policies(data, cppo, ddqn)
+                table[mode] = {
+                    name: exp4.evaluate_policy(data, policy) for name, policy in policies.items()
+                }
+        return table
+
+    results = score()
+    results_val: dict[str, dict[str, dict[str, float]]] = {}
+    if data.val_episode_starts:
+        # The reference evaluator reads ``test_episode_starts``; lend it the validation
+        # episodes and put the test episodes back.
+        test_starts = data.test_episode_starts
+        data.test_episode_starts = data.val_episode_starts
+        try:
+            results_val = score()
+        finally:
+            data.test_episode_starts = test_starts
+    by_date: dict[str, set[str]] = {"train": set(), "val": set(), "test": set()}
+    for name, starts in (
+        ("train", data.train_episode_starts),
+        ("val", data.val_episode_starts),
+        ("test", data.test_episode_starts),
+    ):
+        by_date[name] = {tapes[int(data.row_tape[s])].session for s in starts}
     summary: dict[str, object] = {
         "format": "marketmaker-l3-experiment-v1",
         "symbols": sorted({tape.symbol for tape in tapes}),
@@ -165,7 +244,11 @@ def run_experiment(
         "rows": len(data),
         "valid_rows": int(data.valid.sum()),
         "train_episodes": len(data.train_episode_starts),
+        "val_episodes": len(data.val_episode_starts),
         "test_episodes": len(data.test_episode_starts),
+        "split_dates": {name: sorted(dates) for name, dates in by_date.items()},
+        "grids": sorted({json.dumps(tape.grid, sort_keys=True) for tape in tapes}),
+        "feature_dim": int(data.features.shape[1]) if data.features is not None else 0,
         "backbone": backbone,
         "trained_under": train_config.fill_mode,
         "config": asdict(config),
@@ -173,6 +256,7 @@ def run_experiment(
         "ddqn_steps": ddqn_steps,
         "seed": seed,
         "results": results,
+        "results_val": results_val,
     }
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)

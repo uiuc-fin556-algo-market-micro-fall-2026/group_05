@@ -1,0 +1,347 @@
+"""Pre-train Attn-LOB on fill tapes: classify the next mid-price move.
+
+    python -m marketmaker.model.pretrain --tapes TAPE_DIR --out OUTSIDE_REPO/pretrain \
+        --val-dates 20250321 --test-dates 20250407 20250425
+
+Every tape date that is not named for validation or test is a training date. One input
+is the last 50 decision rows of one session; its label compares the mean mid-price of
+the next 10 rows with the mean of the last 10 (paper equations 5-7). The threshold is
+the paper's fixed 1e-5 unless ``--alpha-from-train`` asks for the value that makes the
+three classes equally frequent on the *training* dates; validation and test dates never
+contribute to any fitted quantity. Training stops when validation loss stops improving
+and the best validation weights are kept.
+
+Only weights and aggregate metrics are written, and never inside the repository.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch import nn
+
+from marketmaker.model.attn_lob import (
+    ALPHA,
+    CHECKPOINT_FORMAT,
+    HORIZON,
+    WINDOW,
+    AttnLOB,
+    direction_labels,
+    fit_price_stats,
+    gather_windows,
+    relative_move,
+    scale_rows,
+    window_size_max,
+)
+from marketmaker.model.dataset import L3ModelData, build_model_data, split_dates
+from marketmaker.model.run import load_tapes
+
+CLASS_NAMES = ("up", "stationary", "down")
+
+
+@dataclass
+class WindowSet:
+    """Scaled rows of all sessions plus, per split, the usable window end rows."""
+
+    scaled: torch.Tensor  # (n, 40)
+    size_max: torch.Tensor  # (n, 20)
+    move: np.ndarray  # (n,) relative move, NaN where undefined
+    ends: dict[str, np.ndarray]  # split -> row indices with a full window and a label
+    price_mean: np.ndarray  # (20,) fitted on the valid rows of the training dates
+    price_std: np.ndarray
+
+
+def prepare_windows(
+    data: L3ModelData,
+    *,
+    val_dates: tuple[str, ...] = (),
+    test_dates: tuple[str, ...] = (),
+    window: int = WINDOW,
+    horizon: int = HORIZON,
+) -> WindowSet:
+    """Scale every row and list the rows usable as window ends, per split.
+
+    A usable row has ``window`` valid rows up to itself and ``horizon`` valid rows
+    after it, all in its own session. Size maxima and labels are computed per session;
+    the price z-score is fitted on the valid rows of the training dates only.
+    """
+    sessions = [tape.session for tape in data.tapes]
+    _, val, test = split_dates(sessions, val_dates=val_dates, test_dates=test_dates)
+    size_max = np.zeros((len(data), 2 * data.depth), dtype=np.float32)
+    move = np.full(len(data), np.nan)
+    ends: dict[str, list[np.ndarray]] = {"train": [], "val": [], "test": []}
+    training_row = np.zeros(len(data), dtype=bool)
+    for index, (lo, hi) in enumerate(data.segments()):
+        size_max[lo:hi] = window_size_max(data.lob[lo:hi], window)
+        move[lo:hi] = relative_move(data.mid[lo:hi], horizon)
+        bad = np.concatenate([[0], np.cumsum(~data.valid[lo:hi])])
+        rows = np.arange(window - 1, hi - lo - horizon)
+        clean = bad[rows + horizon + 1] == bad[rows - window + 1]
+        split = "test" if sessions[index] in test else "val" if sessions[index] in val else "train"
+        ends[split].append(rows[clean] + lo)
+        if split == "train":
+            training_row[lo:hi] = data.valid[lo:hi]
+    price_mean, price_std = fit_price_stats(data.lob[training_row])
+    return WindowSet(
+        price_mean=price_mean,
+        price_std=price_std,
+        scaled=torch.from_numpy(scale_rows(data.lob, price_mean, price_std)),
+        size_max=torch.from_numpy(size_max),
+        move=move,
+        ends={
+            name: np.concatenate(parts) if parts else np.zeros(0, dtype=np.int64)
+            for name, parts in ends.items()
+        },
+    )
+
+
+def balanced_alpha(move: np.ndarray) -> float:
+    """Threshold that puts one third of the given moves in the stationary class."""
+    return float(np.quantile(np.abs(move), 1.0 / 3.0))
+
+
+def class_shares(labels: np.ndarray) -> dict[str, float]:
+    total = max(len(labels), 1)
+    return {name: float((labels == k).sum() / total) for k, name in enumerate(CLASS_NAMES)}
+
+
+def classification_report(labels: np.ndarray, predicted: np.ndarray) -> dict[str, object]:
+    """Accuracy, per-class and macro precision/recall/F1, and the confusion matrix."""
+    confusion = np.zeros((3, 3), dtype=np.int64)
+    np.add.at(confusion, (labels, predicted), 1)
+    per_class = {}
+    scores = []
+    for k, name in enumerate(CLASS_NAMES):
+        hit = int(confusion[k, k])
+        precision = hit / max(int(confusion[:, k].sum()), 1)
+        recall = hit / max(int(confusion[k].sum()), 1)
+        f1 = 2 * precision * recall / max(precision + recall, 1e-12)
+        per_class[name] = {"precision": precision, "recall": recall, "f1": f1}
+        scores.append((precision, recall, f1))
+    macro = np.mean(scores, axis=0)
+    return {
+        "samples": int(confusion.sum()),
+        "accuracy": float(np.trace(confusion) / max(int(confusion.sum()), 1)),
+        "macro_precision": float(macro[0]),
+        "macro_recall": float(macro[1]),
+        "macro_f1": float(macro[2]),
+        "per_class": per_class,
+        "confusion_rows_true_cols_predicted": confusion.tolist(),
+    }
+
+
+def evaluate(
+    model: AttnLOB,
+    windows: WindowSet,
+    ends: np.ndarray,
+    labels: np.ndarray,
+    *,
+    window: int = WINDOW,
+    batch: int = 2048,
+) -> tuple[float, dict[str, object]]:
+    """Mean cross-entropy and the classification report on the given rows."""
+    model.eval()
+    loss_sum = 0.0
+    predicted = np.empty(len(ends), dtype=np.int64)
+    with torch.no_grad():
+        for lo in range(0, len(ends), batch):
+            index = torch.from_numpy(ends[lo : lo + batch])
+            logits = model(gather_windows(windows.scaled, windows.size_max, index, window))
+            target = torch.from_numpy(labels[lo : lo + batch])
+            loss_sum += float(nn.functional.cross_entropy(logits, target, reduction="sum"))
+            predicted[lo : lo + batch] = logits.argmax(dim=1).numpy()
+    return loss_sum / max(len(ends), 1), classification_report(labels, predicted)
+
+
+def pretrain(
+    data: L3ModelData,
+    *,
+    val_dates: tuple[str, ...] = (),
+    test_dates: tuple[str, ...] = (),
+    alpha: float | None = ALPHA,
+    window: int = WINDOW,
+    horizon: int = HORIZON,
+    stride: int = 1,
+    epochs: int = 20,
+    patience: int = 3,
+    batch: int = 256,
+    lr: float = 1e-3,
+    seed: int = 0,
+    log: bool = False,
+) -> tuple[AttnLOB, dict[str, object]]:
+    """Train on the training dates; ``alpha=None`` balances classes on them."""
+    windows = prepare_windows(
+        data, val_dates=val_dates, test_dates=test_dates, window=window, horizon=horizon
+    )
+    train_ends = windows.ends["train"][:: max(stride, 1)]
+    if not len(train_ends):
+        raise ValueError("no usable training windows")
+    train_alpha = balanced_alpha(windows.move[windows.ends["train"]])
+    used_alpha = train_alpha if alpha is None else alpha
+    labels = direction_labels(windows.move, used_alpha)
+    report: dict[str, object] = {
+        "format": CHECKPOINT_FORMAT,
+        "window": window,
+        "horizon": horizon,
+        "alpha": used_alpha,
+        "alpha_source": "balanced on training dates" if alpha is None else "fixed",
+        "alpha_that_balances_training": train_alpha,
+        "stride": stride,
+        "windows": {name: int(len(rows)) for name, rows in windows.ends.items()},
+        "class_shares": {
+            name: class_shares(labels[rows]) for name, rows in windows.ends.items() if len(rows)
+        },
+    }
+    torch.manual_seed(seed)
+    model = AttnLOB()
+    report["backbone_parameters"] = model.backbone_parameters()
+    report["price_mean"] = windows.price_mean.tolist()
+    report["price_std"] = windows.price_std.tolist()
+    optimizer = torch.optim.Adam(model.parameters(), lr=lr)
+    generator = torch.Generator().manual_seed(seed)
+    val_ends = windows.ends["val"] if len(windows.ends["val"]) else train_ends
+    report["early_stopping_on"] = "validation dates" if len(windows.ends["val"]) else "training"
+    best_loss = float("inf")
+    best_state = {k: v.clone() for k, v in model.state_dict().items()}
+    history: list[dict[str, float]] = []
+    stale = 0
+    train_index = torch.from_numpy(train_ends)
+    train_labels = torch.from_numpy(labels[train_ends])
+    for epoch in range(1, epochs + 1):
+        started = time.time()
+        model.train()
+        loss_sum = 0.0
+        for chunk in torch.split(torch.randperm(len(train_index), generator=generator), batch):
+            x = gather_windows(windows.scaled, windows.size_max, train_index[chunk], window)
+            loss = nn.functional.cross_entropy(model(x), train_labels[chunk])
+            optimizer.zero_grad()
+            loss.backward()  # type: ignore[no-untyped-call]
+            optimizer.step()
+            loss_sum += float(loss.detach()) * len(chunk)
+        val_loss, val_report = evaluate(model, windows, val_ends, labels[val_ends], window=window)
+        history.append(
+            {
+                "epoch": epoch,
+                "train_loss": loss_sum / len(train_index),
+                "val_loss": val_loss,
+                "val_macro_f1": float(val_report["macro_f1"]),  # type: ignore[arg-type]
+                "seconds": time.time() - started,
+            }
+        )
+        if log:
+            print(json.dumps(history[-1]), file=sys.stderr, flush=True)
+        if val_loss < best_loss - 1e-5:
+            best_loss, stale = val_loss, 0
+            best_state = {k: v.clone() for k, v in model.state_dict().items()}
+        else:
+            stale += 1
+            if stale >= patience:
+                break
+    model.load_state_dict(best_state)
+    report["history"] = history
+    report["epochs_run"] = len(history)
+    for name in ("train", "val", "test"):
+        rows = windows.ends[name]
+        if name == "train":
+            rows = rows[:: max(len(rows) // 200_000, 1)]  # a fixed thinning, for speed
+        if len(rows):
+            loss, split_report = evaluate(model, windows, rows, labels[rows], window=window)
+            report[name] = {"loss": loss, **split_report}
+    return model, report
+
+
+def save_checkpoint(model: AttnLOB, report: dict[str, object], path: Path) -> None:
+    torch.save(
+        {
+            "format": CHECKPOINT_FORMAT,
+            "state_dict": model.state_dict(),
+            "window": report["window"],
+            "horizon": report["horizon"],
+            "alpha": report["alpha"],
+            "price_mean": report["price_mean"],
+            "price_std": report["price_std"],
+        },
+        path,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--tapes", type=Path, nargs="+", required=True, help="tape files/folders")
+    parser.add_argument("--out", type=Path, required=True, help="output folder outside the repo")
+    parser.add_argument("--val-dates", nargs="*", default=[], help="YYYYMMDD validation dates")
+    parser.add_argument("--test-dates", nargs="*", default=[], help="YYYYMMDD test dates")
+    parser.add_argument("--alpha", type=float, default=ALPHA, help="label threshold (paper 1e-5)")
+    parser.add_argument(
+        "--alpha-from-train",
+        action="store_true",
+        help="use the threshold that balances the classes on the training dates",
+    )
+    parser.add_argument("--stride", type=int, default=1, help="keep every N-th training window")
+    parser.add_argument("--epochs", type=int, default=20)
+    parser.add_argument("--patience", type=int, default=3)
+    parser.add_argument("--batch", type=int, default=256)
+    parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--threads", type=int, default=0, help="PyTorch threads (0: leave as is)")
+    parser.add_argument("--seed", type=int, default=0)
+    args = parser.parse_args(argv)
+
+    repo_root = Path(__file__).resolve().parents[3]
+    out = args.out.expanduser().resolve()
+    if out == repo_root or repo_root in out.parents:
+        parser.error("--out must be outside the repository")
+    if args.threads > 0:
+        torch.set_num_threads(args.threads)
+    tapes = load_tapes(args.tapes)
+    if not tapes:
+        parser.error("no tapes found")
+    data = build_model_data(tapes)
+    try:
+        model, report = pretrain(
+            data,
+            val_dates=tuple(args.val_dates),
+            test_dates=tuple(args.test_dates),
+            alpha=None if args.alpha_from_train else args.alpha,
+            stride=args.stride,
+            epochs=args.epochs,
+            patience=args.patience,
+            batch=args.batch,
+            lr=args.lr,
+            seed=args.seed,
+            log=True,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
+    report["symbols"] = sorted({tape.symbol for tape in tapes})
+    report["dates"] = sorted({tape.session for tape in tapes})
+    report["val_dates"] = sorted(args.val_dates)
+    report["test_dates"] = sorted(args.test_dates)
+    report["grids"] = sorted({json.dumps(tape.grid, sort_keys=True) for tape in tapes})
+    out.mkdir(parents=True, exist_ok=True)
+    save_checkpoint(model, report, out / "attn_lob.pt")
+    (out / "pretrain_metrics.json").write_text(json.dumps(report, indent=2) + "\n", "utf-8")
+    brief = {
+        key: report[key]
+        for key in ("alpha", "alpha_source", "windows", "class_shares", "epochs_run")
+    }
+    for name in ("val", "test"):
+        if name in report:
+            split = report[name]
+            brief[name] = {
+                key: round(split[key], 4)  # type: ignore[index]
+                for key in ("accuracy", "macro_precision", "macro_recall", "macro_f1")
+            }
+    json.dump(brief, sys.stdout, indent=2)
+    print()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

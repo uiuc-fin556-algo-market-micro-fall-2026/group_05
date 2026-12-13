@@ -267,6 +267,62 @@ def test_event_count_grid_follows_instrument_events() -> None:
     assert tape.grid_seq[0] == market.rows[-5]["sequence"]
 
 
+def test_event_grid_never_decides_inside_one_timestamp() -> None:
+    """One order sweeping three bid levels is three messages with one timestamp."""
+    market = SyntheticMarket()
+    for k in range(1, 4):
+        market.submit(OPEN - SECOND, BID, PX - k * TICK, 100)
+    market.submit(OPEN - SECOND, ASK, PX + TICK, 300)
+    market.submit(OPEN + 5, BID, PX - 9 * TICK, 100)  # first event inside the window
+    sweep_ns = OPEN + 10
+    market.submit(sweep_ns, ASK, PX - 3 * TICK, 300, ioc=True)
+    market.submit(OPEN + 20, BID, PX - 8 * TICK, 100)
+    spec = GridSpec(interval_ns=None, every_events=1, start_ns=OPEN, end_ns=OPEN + SECOND)
+    tape = build(market, spec)
+    assert [t for t in tape.exec_time_ns if t == sweep_ns] == [sweep_ns] * 3
+    # One decision for the whole sweep, taken after all of it.
+    assert tape.grid_time_ns == [OPEN + 5, sweep_ns, OPEN + 20]
+    assert tape.span(tape.grid_exec_lo, len(tape.exec_seq), 0) == (0, 3)
+    assert tape.span(tape.grid_exec_lo, len(tape.exec_seq), 1) == (3, 3)
+    assert tape.levels(1)[0] == [(PX - 9 * TICK, 100)]  # the three swept bids are gone
+    # A bid joined at the decision before the sweep sits behind the resting 99.98 order,
+    # so the sweep reaches it; one placed at the decision after the sweep gets nothing.
+    model = QueueFillModel(tape)
+    early = model.place(0, BID, PX - 2 * TICK, 100)
+    assert model.advance(early, 0) == 100
+    late = model.place(1, BID, PX - 2 * TICK, 100)
+    assert [model.advance(late, row) for row in (1, 2)] == [0, 0]
+
+
+@pytest.mark.parametrize("every", [1, 3, 7])
+def test_event_grid_rows_separate_past_from_future(every: int) -> None:
+    from marketmaker.execution.synthetic import synthetic_session
+
+    spec = GridSpec(interval_ns=None, every_events=every, start_ns=OPEN, end_ns=OPEN + 60 * SECOND)
+    rows = synthetic_session(5, seconds=60)
+    tape = TapeBuilder("TEST", "20250102", spec).feed_all(rows).finish()
+    assert tape.n_rows > 50
+    assert tape.grid_time_ns == sorted(set(tape.grid_time_ns))
+    for times, lows in (
+        (tape.exec_time_ns, tape.grid_exec_lo),
+        (tape.add_time_ns, tape.grid_add_lo),
+    ):
+        for row in range(tape.n_rows):
+            lo = lows[row]
+            decided = tape.grid_time_ns[row]
+            assert all(t <= decided for t in times[max(0, lo - 5) : lo])
+            assert all(t > decided for t in times[lo : lo + 5])
+    # Same stream on a time grid: the event rows are a sample of the same book path.
+    by_seq = {}
+    builder = TapeBuilder("TEST", "20250102", spec)
+    for row in rows:
+        builder.feed(row)
+        by_seq[row["sequence"]] = builder.top()
+    for row in range(tape.n_rows):
+        bids, asks = by_seq[tape.grid_seq[row]]
+        assert tape.levels(row) == ([tuple(x) for x in bids], [tuple(x) for x in asks])
+
+
 def test_unknown_reference_fails_closed_until_restart() -> None:
     market = seeded_market()
     rows = list(market.rows)

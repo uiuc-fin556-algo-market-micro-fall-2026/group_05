@@ -61,7 +61,11 @@ session key and uses these columns: `session_id`, `symbol`, `instrument_id`,
   the Part 1 snapshot grid, and both use "events strictly before the cutoff".
 - `--check-snapshots` compares every decision row with the `lob_snapshots` row at the
   same cutoff (prices and sizes, level by level). Two independently built books must
-  agree; any mismatch means the tape must not be used.
+  agree. The build exits with an error and writes no tape if any row mismatches, if
+  validity differs, or if nothing could be compared. The check needs a time grid: an
+  event grid shares no decision times with the 10-second snapshots, so
+  `--check-snapshots` is refused together with `--sample-events`. Check a 10-second
+  tape of the same symbol-session instead; both grids come from the same replay.
 - A stream must start at the session's first event. A queue cannot be seeded from a
   mid-session slice, so filter by symbol and session only, never by time.
 - The session key is taken from `lob_snapshots` when the date has exactly one
@@ -99,6 +103,14 @@ N-th book event of the instrument, which is how the reference paper steps. The b
 a time boundary contains events strictly before it; an event stamped exactly on the
 boundary belongs to the following interval only. Observations (levels at the decision)
 and execution information (events after it) are stored in separate arrays.
+
+An event-grid decision is taken only when the exchange clock has moved past the N-th
+event's timestamp. One incoming order that sweeps several price levels produces several
+execution messages with one timestamp; deciding between them would let a new quote
+trade against the remainder of an order that had already arrived, which inflates fills
+with zero latency. The book at an event decision therefore contains every event stamped
+at or before the decision time, and a burst that passes several multiples of N yields a
+single decision.
 
 ## Fill rule
 
@@ -171,7 +183,7 @@ the earlier `QuoteThroughEnv`, so the existing training loops drive it unchanged
 | --- | --- | --- |
 | `queue` | order-level priority, partial fills in shares | the new, realistic assumption |
 | `touch` | full fill when a later execution prints at or through the quote on its side | the earlier crypto rule |
-| `cross` | full fill when the next decision's opposite best has crossed the quote | the paper's rule on snapshots |
+| `cross` | full fill when the next decision's opposite best is strictly through the quote | the rule as the paper states it |
 
 `run_experiment` trains the agents once and scores every policy under all three rules on
 the same held-out episodes, so the gap between rules is the effect of the execution
@@ -184,9 +196,10 @@ Differences from the earlier crypto environment, all configurable in `L3EnvConfi
 | Price units | float USD | integer 1e-4 USD in the tape, float USD at the model boundary |
 | Quote prices | continuous | snapped to the tick (bid down, ask up), post-only |
 | Size | 0.001 BTC per fill | `trade_unit` shares, partial fills possible |
-| Episode end | flatten at mid | flatten at the touch by default (`terminal_close`) |
+| Episode end | flatten at mid | flatten at the touch by default (`terminal_close`); the closing trade's cost is part of the last reward |
 | Sessions | one continuous series | windows and episodes never span two sessions |
-| Split | 80/20 by row | chronological by episode, or hold out the last sessions |
+| Split | 80/20 by row | whole trading dates: train, then validation, then test (`--val-dates`, `--test-dates`); all symbols of a date stay together |
+| Backbone | 192 features, fitted on crypto | paper-aligned Attn-LOB, 64 features, pre-trained on the training dates ([model_alignment.md](model_alignment.md)) |
 | Fees | none | `maker_rebate`, `taker_fee` per share, default 0 |
 
 `max_bias`, `max_spread`, `zeta`, `reward_scale`, `trade_unit` and `omega` are provisional
@@ -204,8 +217,18 @@ python -m marketmaker.execution.build_tape --events RUN/events.jsonl --symbol SY
     --session YYYYMMDD --output OUTSIDE_REPO/tapes/SYMBOL_YYYYMMDD.json.gz \
     --snapshots RUN/snapshots.jsonl
 
-python -m marketmaker.model.run --tapes OUTSIDE_REPO/tapes --out OUTSIDE_REPO/run1 \
-    --checkpoint BACKBONE.pt --test-sessions 2
+python -m marketmaker.execution.build_tape --mbo-root "$PRIVATE_DATASET_ROOT" \
+    --symbol SYMBOL --session YYYYMMDD --sample-events 100 \
+    --output OUTSIDE_REPO/tapes_ev100/SYMBOL_YYYYMMDD.json.gz
+
+python -m marketmaker.model.pretrain --tapes OUTSIDE_REPO/tapes_ev100 \
+    --out OUTSIDE_REPO/pretrain --val-dates 20250321 --test-dates 20250407 20250425
+
+python -m marketmaker.model.run --tapes OUTSIDE_REPO/tapes_ev100 --out OUTSIDE_REPO/run1 \
+    --checkpoint OUTSIDE_REPO/pretrain/attn_lob.pt \
+    --val-dates 20250321 --test-dates 20250407 20250425 --episode-len 2000
+
+DATA="$PRIVATE_DATASET_ROOT" RUNS=OUTSIDE_REPO scripts/run_event_experiment.sh   # all of the above
 
 python -m marketmaker.model.run --synthetic --out OUTSIDE_REPO/smoke   # no market data
 ```
@@ -220,8 +243,9 @@ pipeline runs.
 - The Part 1 dataset samples every 10 seconds. The reference paper decides on every
   order-book event; `--sample-seconds` / `--sample-events` rebuild the tape at a finer
   step from the same `mbo_events` without rerunning Part 1.
-- Retrain the Attn-LOB backbone on equity data; the available checkpoint was fitted on
-  crypto snapshots and must not be used for conclusions here.
+- Run `marketmaker.model.pretrain` on real tapes and review class shares and test
+  scores before using the backbone; the earlier crypto checkpoint must not be used for
+  conclusions here.
 - Choose instruments, sessions and decision frequency; tight one-tick-spread names make
   queue position matter most.
 - Full-session scale: a symbol-day in the Part 1 dataset is 4 to 48 million rows, read

@@ -52,8 +52,13 @@ class GridSpec:
     ``interval_ns`` places a decision at ``start_ns + k * interval_ns``; the state at a
     boundary contains events strictly before it, so an event stamped exactly on a
     boundary is execution information for the following interval only. ``every_events``
-    places a decision right after every N-th book event of the instrument inside the
-    window, which mirrors event-driven decision making.
+    places a decision after every N-th book event of the instrument inside the window,
+    which mirrors event-driven decision making. Such a decision is taken only once the
+    exchange clock has moved past that event's timestamp: one incoming order can produce
+    several messages with one timestamp (a sweep through several price levels), and a
+    decision in the middle of them would let a new quote trade against the rest of an
+    order that had already arrived. The state at an event decision therefore contains
+    every event stamped at or before the decision time.
     """
 
     interval_ns: int | None = 10 * NS_PER_SECOND
@@ -192,6 +197,7 @@ class TapeBuilder:
         self.anomalies = 0
         self.instrument_events = 0
         self._window_events = 0
+        self._pending_event_ns: int | None = None
         self._next_boundary: int | None = (
             self.grid.start_ns if self.grid.interval_ns is not None else None
         )
@@ -207,6 +213,8 @@ class TapeBuilder:
         if type(seq) is not int:
             raise TapeError("row without an integer sequence")
         if type(time_ns) is int and time_ns >= 0:
+            if self._pending_event_ns is not None and time_ns > self._pending_event_ns:
+                self._flush_event_decision()
             self._advance_clock(time_ns)
             self.last_time_ns = time_ns
         try:
@@ -220,6 +228,7 @@ class TapeBuilder:
         return self
 
     def finish(self) -> DayTape:
+        self._flush_event_decision()
         tape = self.tape
         voided = 0
         cross = 0
@@ -264,6 +273,12 @@ class TapeBuilder:
             self._emit(self._next_boundary, self.last_seq)
             nxt = self._next_boundary + (step or 0)
             self._next_boundary = nxt if nxt <= self.grid.end_ns else None
+
+    def _flush_event_decision(self) -> None:
+        """Emit the event-grid decision that was waiting for its timestamp to end."""
+        if self._pending_event_ns is not None:
+            self._emit(self._pending_event_ns, self.last_seq)
+            self._pending_event_ns = None
 
     def _emit(self, time_ns: int, seq: int) -> None:
         tape = self.tape
@@ -428,4 +443,6 @@ class TapeBuilder:
         ):
             self._window_events += 1
             if self._window_events % self.grid.every_events == 0:
-                self._emit(t, seq)
+                # Decide once this timestamp is over (see GridSpec); a burst that
+                # passes several multiples of N still yields one decision.
+                self._pending_event_ns = t

@@ -5,10 +5,11 @@
 
     python -m marketmaker.model.run --synthetic --out OUTSIDE_REPO/smoke   # no market data
 
-Tapes are ordered by session; training uses the earlier part and evaluation the later
-part. Only aggregate metrics and model weights are written, and never inside the
-repository. A synthetic run and a run without ``--checkpoint`` prove the pipeline
-works; their numbers are not research results.
+Tapes are ordered by session; training uses the earlier dates and evaluation the later
+ones (``--val-dates`` / ``--test-dates`` name whole trading dates). Only aggregate
+metrics and model weights are written, and never inside the repository. A synthetic run
+and a run without ``--checkpoint`` prove the pipeline works; their numbers are not
+research results.
 """
 
 from __future__ import annotations
@@ -70,7 +71,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--terminal-close", choices=("touch", "mid"), default="touch")
     parser.add_argument("--maker-rebate", type=float, default=0.0)
     parser.add_argument("--taker-fee", type=float, default=0.0)
-    parser.add_argument("--test-sessions", type=int, default=0)
+    parser.add_argument("--test-sessions", type=int, default=0, help="hold out the last N dates")
+    parser.add_argument("--val-dates", nargs="*", default=[], help="YYYYMMDD validation dates")
+    parser.add_argument("--test-dates", nargs="*", default=[], help="YYYYMMDD test dates")
     parser.add_argument("--train-frac", type=float, default=0.8)
     parser.add_argument("--cppo-updates", type=int, default=300)
     parser.add_argument("--ddqn-steps", type=int, default=150_000)
@@ -109,6 +112,8 @@ def main(argv: list[str] | None = None) -> int:
         ddqn_steps=args.ddqn_steps,
         train_frac=args.train_frac,
         test_sessions=args.test_sessions,
+        val_dates=tuple(args.val_dates),
+        test_dates=tuple(args.test_dates),
         seed=args.seed,
     )
     summary["synthetic"] = bool(args.synthetic)
@@ -120,7 +125,9 @@ def main(argv: list[str] | None = None) -> int:
     json.dump(
         {
             "train_episodes": summary["train_episodes"],
+            "val_episodes": summary["val_episodes"],
             "test_episodes": summary["test_episodes"],
+            "split_dates": summary["split_dates"],
             "backbone": summary["backbone"],
             "synthetic": summary["synthetic"],
             "mean_test_pnl_usd_by_fill_rule": compact,

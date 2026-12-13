@@ -14,8 +14,8 @@ What differs is execution, selected by ``fill_mode``:
   re-price cancels and re-joins at the back. Partial fills are accounted in shares.
 - ``touch``: a quote fills in full when a later displayed execution prints at or
   through it on its own side. No queue. This is the earlier crypto fill rule.
-- ``cross``: a quote fills in full when the next decision's opposite best price has
-  crossed it. No queue. This is the reference paper's rule on snapshot data.
+- ``cross``: a quote fills in full when the next decision's opposite best price is
+  strictly through it. No queue. This is the rule as the reference paper states it.
 
 Running one policy under the three rules measures how much the optimistic rules
 overstate fills. Prices are snapped to the tick grid and quotes are post-only: a bid
@@ -146,8 +146,10 @@ class L3MarketMakingEnv:
                     bid_hit = bool(low == low and low <= bid)  # NaN-safe
                     ask_hit = bool(high == high and high >= ask)
                 else:
-                    bid_hit = bool(d.best_ask[nxt] <= bid)
-                    ask_hit = bool(d.best_bid[nxt] >= ask)
+                    # Strict, as the paper states it: the quote must be *through* the
+                    # opposite best price, not merely equal to it.
+                    bid_hit = bool(d.best_ask[nxt] < bid)
+                    ask_hit = bool(d.best_bid[nxt] > ask)
                 bought = bid_qty if bid_hit and bid_qty > 0 else 0
                 sold = ask_qty if ask_hit and ask_qty > 0 else 0
             for qty, price_i, sign in ((bought, bid_i, 1), (sold, ask_i, -1)):
@@ -178,7 +180,18 @@ class L3MarketMakingEnv:
                 self.cash += self.shares * float(d.mid[self.t])
                 self.shares = 0
             else:
-                self._flatten(self.t)
+                # The closing market order pays the half spread (and any taker fee).
+                # As in the authors' simulator, that trade is rewarded like any other,
+                # so holding inventory into the close is not free for the learner.
+                traded, price = self._flatten(self.t)
+                if traded:
+                    close_change = self.cash - self.prev_value
+                    close_capture = traded * (price - float(d.mid[self.t]))
+                    reward += (
+                        close_change - max(0.0, cfg.eta * close_change) + close_capture
+                    ) * cfg.reward_scale
+                    self.prev_value = self.cash
+                    info["volume"] += abs(traded) * price
         return self.obs(), float(reward), done, info
 
     # -- quoting ------------------------------------------------------------------

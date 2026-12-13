@@ -243,6 +243,103 @@ def test_closing_crosses_the_spread_and_pays_the_fee() -> None:
     assert env.cash == pytest.approx(-0.3)
 
 
+def test_closing_cost_is_part_of_the_reward() -> None:
+    def flow(market: SyntheticMarket) -> None:
+        market.submit(OPEN + 100, ASK, PX - 2 * TICK, 400, ioc=True)
+        market.submit(OPEN + 200, BID, PX - TICK, 300)
+
+    from dataclasses import replace
+
+    data = with_features([small_book(flow)])
+    rewards, cash = {}, {}
+    for close in ("touch", "mid"):
+        config = replace(
+            QUOTE_AT_TOUCH, fill_mode="touch", terminal_close=close, episode_len=1, zeta=0.0
+        )
+        env = L3MarketMakingEnv(data, config)
+        env.reset(0)
+        _, rewards[close], done, info = env.step(0.0, 1.0)
+        assert done and info["bought"] == 100
+        cash[close] = env.cash
+    # Bought 100 at 99.99; the next mid is 100.00. Closing at the mid keeps the 1.00 USD,
+    # closing at the 99.99 bid gives it back, and the learner must see that difference:
+    # the lost 1.00 enters once as mark-to-market loss and once as trading PnL.
+    assert cash["mid"] - cash["touch"] == pytest.approx(1.0)
+    assert rewards["mid"] - rewards["touch"] == pytest.approx(2.0)
+    env = L3MarketMakingEnv(
+        data, replace(QUOTE_AT_TOUCH, fill_mode="touch", episode_len=1, zeta=0.0, taker_fee=0.003)
+    )
+    env.reset(0)
+    assert rewards["touch"] - env.step(0.0, 1.0)[1] == pytest.approx(0.3)
+
+
+def test_cross_rule_needs_the_market_strictly_through_the_quote() -> None:
+    def flow(lands: int):  # type: ignore[no-untyped-def]
+        def play(market: SyntheticMarket) -> None:
+            # The resting bids are taken out and a new ask rests at ``lands``.
+            market.submit(OPEN + 100, ASK, lands, 400)
+
+        return play
+
+    from dataclasses import replace
+
+    config = replace(QUOTE_AT_TOUCH, fill_mode="cross", episode_len=1)
+    for lands, bought in ((PX - TICK, 0), (PX - 2 * TICK, 100)):
+        data = with_features([small_book(flow(lands))])
+        assert data.bid_i[0] == PX - TICK and data.ask_i[1] == lands
+        env = L3MarketMakingEnv(data, config)
+        env.reset(0)
+        assert env.quote_prices(0.0, 1.0)[0] == PX - TICK
+        assert env.step(0.0, 1.0)[3]["bought"] == bought
+
+
+def test_split_keeps_every_symbol_of_a_date_on_one_side() -> None:
+    from marketmaker.model.dataset import split_dates
+
+    def tape(symbol: str, day: str, seed: int) -> DayTape:
+        grid = GridSpec(interval_ns=SECOND, start_ns=OPEN, end_ns=OPEN + 200 * SECOND)
+        rows = synthetic_session(seed, seconds=200, symbol=symbol)
+        return TapeBuilder(symbol, day, grid).feed_all(rows).finish()
+
+    days = ("20000103", "20000104", "20000105", "20000106")
+    tapes = [tape(sym, day, 7 * i + j) for i, day in enumerate(days) for j, sym in enumerate("AB")]
+    data = with_features(tapes)
+
+    def dates(starts: list[int]) -> set[str]:
+        return {tapes[int(data.row_tape[s])].session for s in starts}
+
+    def symbols(starts: list[int]) -> set[str]:
+        return {tapes[int(data.row_tape[s])].symbol for s in starts}
+
+    assign_split(data, 30, 50, val_dates=["20000105"], test_dates=["20000106"])
+    assert dates(data.train_episode_starts) == {"20000103", "20000104"}
+    assert dates(data.val_episode_starts) == {"20000105"}
+    assert dates(data.test_episode_starts) == {"20000106"}
+    for part in (data.train_episode_starts, data.val_episode_starts, data.test_episode_starts):
+        assert symbols(part) == {"A", "B"}
+
+    assign_split(data, 30, 50, test_sessions=2)  # the last two dates, not the last two tapes
+    assert dates(data.test_episode_starts) == {"20000105", "20000106"}
+    assert symbols(data.test_episode_starts) == {"A", "B"}
+    assert not data.val_episode_starts
+
+    with pytest.raises(ValueError, match="by date"):
+        assign_split(data, 30, 50, train_frac=0.8)
+    with pytest.raises(ValueError, match="train, then validation"):
+        split_dates(days, val_dates=["20000103"], test_dates=["20000106"])
+    with pytest.raises(ValueError, match="train, then validation"):
+        split_dates(days, test_dates=["20000104"])
+    with pytest.raises(ValueError, match="no tape"):
+        split_dates(days, test_dates=["20000199"])
+    with pytest.raises(ValueError, match="both"):
+        split_dates(days, val_dates=["20000106"], test_dates=["20000106"])
+    with pytest.raises(ValueError, match="not both"):
+        split_dates(days, test_dates=["20000106"], test_sessions=1)
+    with pytest.raises(ValueError, match="training date"):
+        split_dates(days, test_sessions=4)
+    assert split_dates(days) == (set(days), set(), set())
+
+
 def test_inventory_cap_stops_quoting_that_side() -> None:
     data = with_features([session_tape(5)])
     env = L3MarketMakingEnv(data, L3EnvConfig(fill_mode="touch", omega=1, episode_len=30))
@@ -309,6 +406,9 @@ def test_bridge_trains_reference_agents_on_the_queue_environment(tmp_path: Path)
         tapes, config, tmp_path / "run", cppo_updates=1, ddqn_steps=1100, test_sessions=1
     )
     assert summary["backbone"].startswith("random-init")
+    assert summary["feature_dim"] == 64
+    assert summary["split_dates"] == {"train": ["20000101"], "val": [], "test": ["20000102"]}
+    assert summary["results_val"] == {}
     assert summary["trained_under"] == "queue"
     assert set(summary["results"]) == {"queue", "touch", "cross"}
     for table in summary["results"].values():

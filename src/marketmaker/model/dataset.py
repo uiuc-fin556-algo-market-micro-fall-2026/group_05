@@ -7,6 +7,7 @@ shares. Rows from several sessions are concatenated, and every consumer must res
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -37,6 +38,7 @@ class L3ModelData:
     high_on_asks: np.ndarray
     features: np.ndarray | None = None  # (n, d) frozen-backbone features
     train_episode_starts: list[int] = field(default_factory=list)
+    val_episode_starts: list[int] = field(default_factory=list)
     test_episode_starts: list[int] = field(default_factory=list)
 
     def __len__(self) -> int:
@@ -120,6 +122,44 @@ def episode_starts(data: L3ModelData, episode_len: int, window: int) -> list[int
     return starts
 
 
+def split_dates(
+    dates: Sequence[str],
+    *,
+    val_dates: Sequence[str] = (),
+    test_dates: Sequence[str] = (),
+    test_sessions: int = 0,
+) -> tuple[set[str], set[str], set[str]]:
+    """Train, validation and test trading dates. A date is never split.
+
+    Named ``val_dates`` / ``test_dates`` take whole dates; every other date trains.
+    ``test_sessions`` instead holds out the last N distinct dates. Either way the split
+    is chronological: every training date precedes every validation date, which
+    precedes every test date, and all symbols of one date land on the same side.
+    """
+    known = sorted(set(dates))
+    val, test = set(val_dates), set(test_dates)
+    if val or test:
+        if test_sessions:
+            raise ValueError("give dates or test_sessions, not both")
+        missing = sorted((val | test) - set(known))
+        if missing:
+            raise ValueError(f"no tape for split dates {missing}")
+        if val & test:
+            raise ValueError("a date cannot be both validation and test")
+    elif test_sessions:
+        if test_sessions >= len(known):
+            raise ValueError("test_sessions must leave at least one training date")
+        test = set(known[-test_sessions:])
+    train = set(known) - val - test
+    if not train:
+        raise ValueError("the split leaves no training date")
+    ordered = [sorted(part) for part in (train, val, test) if part]
+    for earlier, later in zip(ordered[:-1], ordered[1:], strict=True):
+        if earlier[-1] >= later[0]:
+            raise ValueError("split dates must run train, then validation, then test")
+    return train, val, test
+
+
 def assign_split(
     data: L3ModelData,
     episode_len: int,
@@ -127,29 +167,46 @@ def assign_split(
     *,
     train_frac: float = 0.8,
     test_sessions: int = 0,
+    val_dates: Sequence[str] = (),
+    test_dates: Sequence[str] = (),
 ) -> None:
-    """Chronological train/test split of the episode starts.
+    """Chronological split of the episode starts, by whole trading date when possible.
 
-    With ``test_sessions`` > 0 the last sessions are held out whole; otherwise the
-    first ``train_frac`` of the episodes train. The first test episode's lookback
-    window is kept clear of training steps.
+    With ``val_dates`` / ``test_dates`` or ``test_sessions`` the split follows
+    :func:`split_dates`. Otherwise the first ``train_frac`` of the episodes train and
+    the rest test, with the first test episode's lookback window kept clear of
+    training steps; that fallback is refused when the tapes hold several symbols,
+    because a cut inside a date would put one symbol's future in training while another
+    symbol's same hours are tested.
     """
     starts = episode_starts(data, episode_len, window)
-    if test_sessions:
-        first_test_tape = len(data.tapes) - test_sessions
-        if first_test_tape < 1:
-            raise ValueError("test_sessions must leave at least one training session")
-        train = [s for s in starts if data.row_tape[s] < first_test_tape]
-        test = [s for s in starts if data.row_tape[s] >= first_test_tape]
+    sessions = [tape.session for tape in data.tapes]
+    val: list[int] = []
+    if val_dates or test_dates or test_sessions:
+        _, val_set, test_set = split_dates(
+            sessions, val_dates=val_dates, test_dates=test_dates, test_sessions=test_sessions
+        )
+        train, test = [], []
+        for start in starts:
+            session = sessions[int(data.row_tape[start])]
+            if session in test_set:
+                test.append(start)
+            elif session in val_set:
+                val.append(start)
+            else:
+                train.append(start)
     else:
         if not 0.0 < train_frac < 1.0:
             raise ValueError("train_frac must be between 0 and 1")
+        if len({tape.symbol for tape in data.tapes}) > 1:
+            raise ValueError("several symbols need a split by date, not by fraction")
         cut = int(len(starts) * train_frac)
         train, test = starts[:cut], starts[cut:]
         if train:
             last_train_row = train[-1] + episode_len
             test = [s for s in test if s - window + 1 > last_train_row]
     data.train_episode_starts = train
+    data.val_episode_starts = val
     data.test_episode_starts = test
 
 
