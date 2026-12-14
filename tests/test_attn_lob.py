@@ -20,10 +20,12 @@ from marketmaker.model.attn_lob import (  # noqa: E402
     AttnLOB,
     direction_labels,
     fit_price_stats,
+    fit_window_price_stats,
     gather_windows,
     relative_move,
     scale_rows,
     stationary_prices,
+    window_price_inputs,
     window_size_max,
 )
 from marketmaker.model.dataset import build_model_data  # noqa: E402
@@ -314,3 +316,113 @@ def test_pretrain_cli_writes_only_outside_the_repository(
     inside = Path(__file__).resolve().parents[1] / "outputs" / "x"
     with pytest.raises(SystemExit):
         pretrain_main(["--tapes", str(tape_dir), "--out", str(inside)])
+
+
+def test_window_reference_keeps_the_price_path_and_uses_only_the_past() -> None:
+    """Prices against the mid of the window's latest row, recomputed by hand."""
+    rng = np.random.default_rng(3)
+    n = 90
+    lob = np.empty((n, 40))
+    mid = 100 + rng.normal(0, 0.05, n).cumsum()
+    for level in range(10):
+        lob[:, 4 * level] = mid + 0.01 * (level + 1)
+        lob[:, 4 * level + 2] = mid - 0.01 * (level + 1)
+        lob[:, 4 * level + 1] = rng.integers(1, 900, n)
+        lob[:, 4 * level + 3] = rng.integers(1, 900, n)
+    raw, row_mid = window_price_inputs(lob)
+    assert np.allclose(row_mid, mid) and raw.dtype == np.float32
+    rows, mids = torch.from_numpy(raw), torch.from_numpy(row_mid)
+    peak = torch.from_numpy(window_size_max(lob, 50))
+    train_ends = torch.arange(49, 70)
+    mean, std = fit_window_price_stats(rows, mids, train_ends, 50)
+    by_hand = np.concatenate([lob[e - 49 : e + 1, 0::2] / mid[e] - 1 for e in train_ends.tolist()])
+    assert np.allclose(mean, by_hand.mean(axis=0), atol=1e-7)
+    assert np.allclose(std, by_hand.std(axis=0), rtol=1e-3)
+    anchor = (
+        mids,
+        torch.from_numpy(mean.astype(np.float32)),
+        torch.from_numpy(std.astype(np.float32)),
+    )
+    ends = torch.tensor([60, 85])
+    windows = gather_windows(rows, peak, ends, 50, anchor)
+    expected = (lob[11:61, 0::2] / mid[60] - 1 - mean) / std
+    assert np.allclose(windows[0, :, 0::2].numpy(), np.clip(expected, -10, 10), atol=2e-3)
+    # The best ask of the latest row sits half a spread above its own mid; earlier rows
+    # carry the path, which the per-row scaling throws away.
+    path = windows[0, :, 0].numpy() * std[0] + mean[0]
+    assert np.allclose(path, (mid[11:61] + 0.01) / mid[60] - 1, atol=1e-6)
+    assert np.ptp(path) > 10 * np.ptp(stationary_prices(lob)[11:61, 0])
+    # Rows after a window's latest row never reach it, and the inputs are not written to.
+    later = lob.copy()
+    later[61:] *= 1.5
+    raw_later, mid_later = window_price_inputs(later)
+    again = gather_windows(
+        torch.from_numpy(raw_later),
+        torch.from_numpy(window_size_max(later, 50)),
+        ends,
+        50,
+        (torch.from_numpy(mid_later), anchor[1], anchor[2]),
+    )
+    assert torch.equal(again[0], windows[0]) and not torch.equal(again[1], windows[1])
+    assert torch.equal(rows, torch.from_numpy(window_price_inputs(lob)[0]))
+
+
+def test_last_mid_label_is_only_the_move_after_the_decision() -> None:
+    mid = np.arange(1.0, 41.0)
+    move = relative_move(mid, 10, "last-mid")
+    assert np.isnan(move[:9]).all() and np.isnan(move[30:]).all()
+    assert move[17] == pytest.approx((mid[18:28].mean() - mid[17]) / mid[17])
+    earlier = mid.copy()
+    earlier[:17] += 5.0  # what happened before the decision row does not enter the label
+    assert relative_move(earlier, 10, "last-mid")[17] == move[17]
+    assert relative_move(earlier, 10)[17] != relative_move(mid, 10)[17]
+    with pytest.raises(ValueError):
+        relative_move(mid, 10, "next")
+
+
+def test_window_reference_trains_and_feeds_the_rl_bridge(tmp_path: Path) -> None:
+    tapes = [event_tape(1, "20000103"), event_tape(2, "20000104"), event_tape(3, "20000105")]
+    data = build_model_data(tapes)
+    torch.set_num_threads(2)
+    with pytest.raises(ValueError):
+        prepare_windows(data, price_reference="day")
+    model, report = pretrain(
+        data,
+        val_dates=("20000104",),
+        test_dates=("20000105",),
+        alpha=None,
+        stride=4,
+        epochs=1,
+        batch=128,
+        price_reference="window",
+        label_base="last-mid",
+    )
+    assert report["price_reference"] == "window" and report["label_base"] == "last-mid"
+    by_date = report["by_date"]
+    assert by_date["20000104"]["split"] == "val" and by_date["20000105"]["split"] == "test"  # type: ignore[index]
+    assert by_date["20000105"]["samples"] == report["test"]["samples"]  # type: ignore[index]
+    # The fitted price scaling comes from the training date alone.
+    changed = build_model_data(tapes)
+    lo, _ = changed.segments()[1]
+    changed.lob[lo:, 0::2] *= 1.01
+    again = prepare_windows(
+        changed, val_dates=("20000104",), test_dates=("20000105",), price_reference="window"
+    )
+    assert np.array_equal(again.price_mean, np.asarray(report["price_mean"]))
+
+    checkpoint = tmp_path / "attn_lob.pt"
+    save_checkpoint(model, report, checkpoint)
+    from marketmaker.model.bridge import attach_features
+
+    attach_features(data, str(checkpoint))
+    assert data.features is not None and np.isfinite(data.features).all()
+    lo, hi = data.segments()[1]
+    alone = build_model_data(tapes[1:2])
+    attach_features(alone, str(checkpoint))
+    assert np.allclose(alone.features, data.features[lo:hi], atol=1e-6)
+    # The stored reference decides the scaling: read as per-row, the features differ.
+    state = torch.load(checkpoint, weights_only=False)
+    state.pop("price_reference")
+    torch.save(state, checkpoint)
+    attach_features(alone, str(checkpoint))
+    assert not np.allclose(alone.features, data.features[lo:hi], atol=1e-6)

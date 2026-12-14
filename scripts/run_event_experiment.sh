@@ -35,8 +35,9 @@ export PYTHONPATH="$REPO/src:$MODEL_REPO/src${PYTHONPATH:+:$PYTHONPATH}"
 TAG="${SYMBOL}_ev${EVERY}"
 CHECK_DIR="$RUNS/tapes_10s"
 TAPE_DIR="$RUNS/tapes_$TAG"
-PRETRAIN_DIR="$RUNS/pretrain_$TAG"
-RL_DIR="$RUNS/rl_${TAG}_${TRAIN_MODE}"
+NAME=${NAME:-}  # optional suffix that keeps several pre-training variants apart
+PRETRAIN_DIR="$RUNS/pretrain_$TAG$NAME"
+RL_DIR="$RUNS/rl_${TAG}_${TRAIN_MODE}$NAME"
 LOG_DIR="$RUNS/logs"
 mkdir -p "$CHECK_DIR" "$TAPE_DIR" "$LOG_DIR"
 
@@ -73,7 +74,7 @@ pretrain() {
     python -m marketmaker.model.pretrain --tapes "$TAPE_DIR" --out "$PRETRAIN_DIR" \
         --val-dates $VAL_DATES --test-dates $TEST_DATES \
         --threads "$THREADS" --stride "$STRIDE" --epochs "$EPOCHS" ${PRETRAIN_ARGS:-} \
-        2>"$LOG_DIR/pretrain_$TAG.err" | tee "$LOG_DIR/pretrain_$TAG.json"
+        2>"$LOG_DIR/pretrain_$TAG$NAME.err" | tee "$LOG_DIR/pretrain_$TAG$NAME.json"
 }
 
 train() {
@@ -83,7 +84,7 @@ train() {
         --val-dates $VAL_DATES --test-dates $TEST_DATES \
         --train-mode "$TRAIN_MODE" --episode-len "$EPISODE_LEN" \
         --cppo-updates "$CPPO_UPDATES" --ddqn-steps "$DDQN_STEPS" ${RL_ARGS:-} \
-        2>"$LOG_DIR/rl_${TAG}_$TRAIN_MODE.err" | tee "$LOG_DIR/rl_${TAG}_$TRAIN_MODE.json"
+        2>"$LOG_DIR/rl_${TAG}_$TRAIN_MODE$NAME.err" | tee "$LOG_DIR/rl_${TAG}_$TRAIN_MODE$NAME.json"
 }
 
 case "$STEP" in

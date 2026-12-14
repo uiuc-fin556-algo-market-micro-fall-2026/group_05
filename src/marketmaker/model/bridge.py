@@ -106,12 +106,14 @@ def attach_features(
         fit_price_stats,
         gather_windows,
         scale_rows,
+        window_price_inputs,
         window_size_max,
     )
 
     torch.manual_seed(seed)
     model = AttnLOB()
     label = "random-init (pipeline check only)"
+    reference = "row" if state is None else state.get("price_reference", "row")
     if state is not None:
         if state.get("window") != window:
             raise ValueError("checkpoint was trained with a different window length")
@@ -126,12 +128,24 @@ def attach_features(
     for lo, hi in data.segments():
         if hi - lo < window:
             continue
-        scaled = torch.from_numpy(scale_rows(data.lob[lo:hi], price_mean, price_std)).to(device)
+        anchor = None
+        if reference == "window":
+            raw, row_mid = window_price_inputs(data.lob[lo:hi])
+            scaled = torch.from_numpy(raw).to(device)
+            anchor = (
+                torch.from_numpy(row_mid).to(device),
+                torch.from_numpy(price_mean.astype(np.float32)).to(device),
+                torch.from_numpy(price_std.astype(np.float32)).to(device),
+            )
+        else:
+            scaled = torch.from_numpy(scale_rows(data.lob[lo:hi], price_mean, price_std)).to(device)
         size_max = torch.from_numpy(window_size_max(data.lob[lo:hi], window)).to(device)
         ends = torch.arange(window - 1, hi - lo, device=device)
         with torch.no_grad():
             for chunk in torch.split(ends, 1024):
-                out = model.forward_features(gather_windows(scaled, size_max, chunk, window))
+                out = model.forward_features(
+                    gather_windows(scaled, size_max, chunk, window, anchor)
+                )
                 first = lo + int(chunk[0])
                 features[first : first + len(chunk)] = out.cpu().numpy()
     data.features = features

@@ -192,34 +192,100 @@ def window_size_max(lob: np.ndarray, window: int = WINDOW) -> np.ndarray:
     return out
 
 
-def gather_windows(scaled: Tensor, size_max: Tensor, ends: Tensor, window: int = WINDOW) -> Tensor:
+def window_price_inputs(lob: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Rows for ``price_reference="window"``: unscaled ``price / mid - 1`` in the price
+    columns (sizes in shares) as float32, and each row's mid-price as float64."""
+    out = np.asarray(lob, dtype=np.float64).copy()
+    mid = (out[:, 0] + out[:, 2]) / 2.0
+    out[:, 0::2] = stationary_prices(lob)
+    return out.astype(np.float32), mid
+
+
+def gather_windows(
+    scaled: Tensor,
+    size_max: Tensor,
+    ends: Tensor,
+    window: int = WINDOW,
+    anchor: tuple[Tensor, Tensor, Tensor] | None = None,
+) -> Tensor:
     """Scaled windows ``(batch, window, 40)`` ending at the given row indices.
 
     ``scaled`` is :func:`scale_rows` output and ``size_max`` is :func:`window_size_max`
     output, both as tensors for the same rows. Every window must lie inside one session.
+
+    With ``anchor = (mid, price_mean, price_std)`` the rows come from
+    :func:`window_price_inputs` instead, and every price in a window is expressed
+    against the mid-price of the window's *latest* row (``price / mid_latest - 1``)
+    before the z-score. The released code divides each row by its own mid, which
+    removes the price path from the input; with one reference per window the network
+    can see how the mid moved over the lookback. Only rows at or before the latest row
+    are used either way.
     """
     offsets = torch.arange(-window + 1, 1, device=ends.device)
-    windows = scaled[ends[:, None] + offsets]
+    rows = ends[:, None] + offsets
+    windows = scaled[rows]
+    if anchor is not None:
+        mid, price_mean, price_std = anchor
+        latest = mid[ends]
+        safe = torch.where(latest > 0, latest, torch.ones_like(latest))
+        drift = ((mid[rows] - latest[:, None]) / safe[:, None]).to(windows.dtype)
+        own = windows[:, :, 0::2]
+        prices = own + drift[:, :, None] * (1.0 + own)
+        windows[:, :, 0::2] = ((prices - price_mean) / price_std).clamp(-PRICE_CLIP, PRICE_CLIP)
     peak = size_max[ends]
     scale = torch.where(peak > 0, peak, torch.ones_like(peak))
     windows[:, :, 1::2] = windows[:, :, 1::2] / scale[:, None, :]
     return windows
 
 
-# -- labels ---------------------------------------------------------------------------
-def relative_move(mid: np.ndarray, horizon: int = HORIZON) -> np.ndarray:
-    """``(mean of next k mids - mean of last k mids) / mean of last k mids``.
+def fit_window_price_stats(
+    rows: Tensor, mid: Tensor, ends: Tensor, window: int = WINDOW, batch: int = 2048
+) -> tuple[np.ndarray, np.ndarray]:
+    """Per-column mean and deviation of ``price / mid_latest - 1`` over the given
+    windows. Pass training windows only."""
+    if not len(ends):
+        raise ValueError("no windows to fit the price scaling on")
+    zero = torch.zeros(rows.shape[1] // 2, dtype=torch.float64)
+    one = torch.ones_like(zero)
+    total = torch.zeros_like(zero)
+    squares = torch.zeros_like(zero)
+    count = 0
+    for chunk in torch.split(ends, batch):
+        offsets = torch.arange(-window + 1, 1)
+        index = chunk[:, None] + offsets
+        own = rows[index][:, :, 0::2].double()
+        drift = (mid[index] - mid[chunk][:, None]) / mid[chunk][:, None]
+        prices = (own + drift[:, :, None] * (1.0 + own)).reshape(-1, len(zero))
+        total += prices.sum(dim=0)
+        squares += (prices * prices).sum(dim=0)
+        count += len(prices)
+    mean = total / count
+    deviation = (squares / count - mean * mean).clamp(min=0.0).sqrt() + 1e-7 * one
+    return mean.numpy(), deviation.numpy()
 
-    The last ``k`` are rows ``t - k + 1 .. t`` and the next ``k`` are ``t + 1 .. t + k``.
+
+# -- labels ---------------------------------------------------------------------------
+def relative_move(mid: np.ndarray, horizon: int = HORIZON, base: str = "past-mean") -> np.ndarray:
+    """``(mean of next k mids - base) / base``.
+
+    The next ``k`` are rows ``t + 1 .. t + k``. With ``base="past-mean"`` (the paper's
+    equations as coded by the authors) the base is the mean of rows ``t - k + 1 .. t``;
+    part of that move has already happened by row ``t``. With ``base="last-mid"`` the
+    base is the mid of row ``t`` itself, so the label is only what happens next.
     Rows without both get NaN. Call once per session so nothing spans two days.
     """
+    if base not in ("past-mean", "last-mid"):
+        raise ValueError("base must be 'past-mean' or 'last-mid'")
     mid = np.asarray(mid, dtype=np.float64)
     out = np.full(len(mid), np.nan)
     if len(mid) < 2 * horizon:
         return out
     means = sliding_window_view(mid, horizon).mean(axis=-1)  # means[j] = mid[j .. j+k-1]
-    past = means[: len(mid) - 2 * horizon + 1]  # ends at t = j + k - 1
     future = means[horizon:]  # starts at t + 1
+    if base == "past-mean":
+        past = means[: len(mid) - 2 * horizon + 1]  # ends at t = j + k - 1
+    else:
+        past = mid[horizon - 1 : len(mid) - horizon]
     out[horizon - 1 : len(mid) - horizon] = (future - past) / past
     return out
 

@@ -5,7 +5,9 @@
 
 Every tape date that is not named for validation or test is a training date. One input
 is the last 50 decision rows of one session; its label compares the mean mid-price of
-the next 10 rows with the mean of the last 10 (paper equations 5-7). The threshold is
+the next 10 rows with the mean of the last 10 (paper equations 5-7), or with the current
+mid alone under ``--label-base last-mid``. ``--price-reference window`` expresses every
+price of a window against the mid of its latest row. The threshold is
 the paper's fixed 1e-5 unless ``--alpha-from-train`` asks for the value that makes the
 three classes equally frequent on the *training* dates; validation and test dates never
 contribute to any fitted quantity. Training stops when validation loss stops improving
@@ -35,9 +37,11 @@ from marketmaker.model.attn_lob import (
     AttnLOB,
     direction_labels,
     fit_price_stats,
+    fit_window_price_stats,
     gather_windows,
     relative_move,
     scale_rows,
+    window_price_inputs,
     window_size_max,
 )
 from marketmaker.model.dataset import L3ModelData, build_model_data, split_dates
@@ -56,6 +60,10 @@ class WindowSet:
     ends: dict[str, np.ndarray]  # split -> row indices with a full window and a label
     price_mean: np.ndarray  # (20,) fitted on the valid rows of the training dates
     price_std: np.ndarray
+    anchor: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None
+
+    def gather(self, index: torch.Tensor, window: int = WINDOW) -> torch.Tensor:
+        return gather_windows(self.scaled, self.size_max, index, window, self.anchor)
 
 
 def prepare_windows(
@@ -65,13 +73,19 @@ def prepare_windows(
     test_dates: tuple[str, ...] = (),
     window: int = WINDOW,
     horizon: int = HORIZON,
+    price_reference: str = "row",
+    label_base: str = "past-mean",
 ) -> WindowSet:
     """Scale every row and list the rows usable as window ends, per split.
 
     A usable row has ``window`` valid rows up to itself and ``horizon`` valid rows
     after it, all in its own session. Size maxima and labels are computed per session;
-    the price z-score is fitted on the valid rows of the training dates only.
+    the price z-score is fitted on the valid rows of the training dates only
+    (``price_reference="row"``) or on the training windows (``"window"``, where prices
+    are expressed against the mid of each window's latest row).
     """
+    if price_reference not in ("row", "window"):
+        raise ValueError("price_reference must be 'row' or 'window'")
     sessions = [tape.session for tape in data.tapes]
     _, val, test = split_dates(sessions, val_dates=val_dates, test_dates=test_dates)
     size_max = np.zeros((len(data), 2 * data.depth), dtype=np.float32)
@@ -80,7 +94,7 @@ def prepare_windows(
     training_row = np.zeros(len(data), dtype=bool)
     for index, (lo, hi) in enumerate(data.segments()):
         size_max[lo:hi] = window_size_max(data.lob[lo:hi], window)
-        move[lo:hi] = relative_move(data.mid[lo:hi], horizon)
+        move[lo:hi] = relative_move(data.mid[lo:hi], horizon, label_base)
         bad = np.concatenate([[0], np.cumsum(~data.valid[lo:hi])])
         rows = np.arange(window - 1, hi - lo - horizon)
         clean = bad[rows + horizon + 1] == bad[rows - window + 1]
@@ -88,17 +102,33 @@ def prepare_windows(
         ends[split].append(rows[clean] + lo)
         if split == "train":
             training_row[lo:hi] = data.valid[lo:hi]
-    price_mean, price_std = fit_price_stats(data.lob[training_row])
+    joined = {
+        name: np.concatenate(parts) if parts else np.zeros(0, dtype=np.int64)
+        for name, parts in ends.items()
+    }
+    size_peak = torch.from_numpy(size_max)
+    if price_reference == "row":
+        price_mean, price_std = fit_price_stats(data.lob[training_row])
+        rows = torch.from_numpy(scale_rows(data.lob, price_mean, price_std))
+        anchor = None
+    else:
+        raw, row_mid = window_price_inputs(data.lob)
+        rows, mid = torch.from_numpy(raw), torch.from_numpy(row_mid)
+        sample = joined["train"][:: max(len(joined["train"]) // 50_000, 1)]
+        price_mean, price_std = fit_window_price_stats(rows, mid, torch.from_numpy(sample), window)
+        anchor = (
+            mid,
+            torch.from_numpy(price_mean.astype(np.float32)),
+            torch.from_numpy(price_std.astype(np.float32)),
+        )
     return WindowSet(
         price_mean=price_mean,
         price_std=price_std,
-        scaled=torch.from_numpy(scale_rows(data.lob, price_mean, price_std)),
-        size_max=torch.from_numpy(size_max),
+        scaled=rows,
+        size_max=size_peak,
         move=move,
-        ends={
-            name: np.concatenate(parts) if parts else np.zeros(0, dtype=np.int64)
-            for name, parts in ends.items()
-        },
+        ends=joined,
+        anchor=anchor,
     )
 
 
@@ -153,7 +183,7 @@ def evaluate(
     with torch.no_grad():
         for lo in range(0, len(ends), batch):
             index = torch.from_numpy(ends[lo : lo + batch])
-            logits = model(gather_windows(windows.scaled, windows.size_max, index, window))
+            logits = model(windows.gather(index, window))
             target = torch.from_numpy(labels[lo : lo + batch])
             loss_sum += float(nn.functional.cross_entropy(logits, target, reduction="sum"))
             predicted[lo : lo + batch] = logits.argmax(dim=1).numpy()
@@ -239,10 +269,18 @@ def pretrain(
     lr: float = 1e-3,
     seed: int = 0,
     log: bool = False,
+    price_reference: str = "row",
+    label_base: str = "past-mean",
 ) -> tuple[AttnLOB, dict[str, object]]:
     """Train on the training dates; ``alpha=None`` balances classes on them."""
     windows = prepare_windows(
-        data, val_dates=val_dates, test_dates=test_dates, window=window, horizon=horizon
+        data,
+        val_dates=val_dates,
+        test_dates=test_dates,
+        window=window,
+        horizon=horizon,
+        price_reference=price_reference,
+        label_base=label_base,
     )
     train_ends = windows.ends["train"][:: max(stride, 1)]
     if not len(train_ends):
@@ -254,6 +292,11 @@ def pretrain(
         "format": CHECKPOINT_FORMAT,
         "window": window,
         "horizon": horizon,
+        "price_reference": price_reference,
+        "label_base": label_base,
+        "lr": lr,
+        "batch": batch,
+        "patience": patience,
         "alpha": used_alpha,
         "alpha_source": "balanced on training dates" if alpha is None else "fixed",
         "alpha_that_balances_training": train_alpha,
@@ -287,7 +330,7 @@ def pretrain(
         model.train()
         loss_sum = 0.0
         for chunk in torch.split(torch.randperm(len(train_index), generator=generator), batch):
-            x = gather_windows(windows.scaled, windows.size_max, train_index[chunk], window)
+            x = windows.gather(train_index[chunk], window)
             loss = nn.functional.cross_entropy(model(x), train_labels[chunk])
             optimizer.zero_grad()
             loss.backward()  # type: ignore[no-untyped-call]
@@ -322,6 +365,19 @@ def pretrain(
         if len(rows):
             loss, split_report = evaluate(model, windows, rows, labels[rows], window=window)
             report[name] = {"loss": loss, **split_report}
+    by_date: dict[str, object] = {}
+    for name in ("val", "test"):
+        rows = windows.ends[name]
+        for tape_index in np.unique(data.row_tape[rows]):
+            day = rows[data.row_tape[rows] == tape_index]
+            loss, day_report = evaluate(model, windows, day, labels[day], window=window)
+            by_date[data.tapes[int(tape_index)].session] = {
+                "split": name,
+                "loss": loss,
+                "class_shares": class_shares(labels[day]),
+                **{key: day_report[key] for key in ("samples", "accuracy", "macro_f1")},
+            }
+    report["by_date"] = by_date
     return model, report
 
 
@@ -333,6 +389,8 @@ def save_checkpoint(model: AttnLOB, report: dict[str, object], path: Path) -> No
             "window": report["window"],
             "horizon": report["horizon"],
             "alpha": report["alpha"],
+            "price_reference": report["price_reference"],
+            "label_base": report["label_base"],
             "price_mean": report["price_mean"],
             "price_std": report["price_std"],
         },
@@ -352,6 +410,21 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="use the threshold that balances the classes on the training dates",
     )
+    parser.add_argument(
+        "--price-reference",
+        choices=("row", "window"),
+        default="row",
+        help="divide prices by each row's own mid (released code) or by the mid of the "
+        "window's latest row, which keeps the price path visible",
+    )
+    parser.add_argument(
+        "--label-base",
+        choices=("past-mean", "last-mid"),
+        default="past-mean",
+        help="compare the next k mids with the mean of the last k (paper) or with the "
+        "current mid only",
+    )
+    parser.add_argument("--horizon", type=int, default=HORIZON, help="label horizon k in rows")
     parser.add_argument("--stride", type=int, default=1, help="keep every N-th training window")
     parser.add_argument("--epochs", type=int, default=20)
     parser.add_argument("--patience", type=int, default=3)
@@ -377,6 +450,9 @@ def main(argv: list[str] | None = None) -> int:
             val_dates=tuple(args.val_dates),
             test_dates=tuple(args.test_dates),
             alpha=None if args.alpha_from_train else args.alpha,
+            horizon=args.horizon,
+            price_reference=args.price_reference,
+            label_base=args.label_base,
             stride=args.stride,
             epochs=args.epochs,
             patience=args.patience,
@@ -398,12 +474,15 @@ def main(argv: list[str] | None = None) -> int:
     brief = {
         key: report[key]
         for key in (
+            "price_reference",
+            "label_base",
             "alpha",
             "alpha_source",
             "windows",
             "class_shares",
             "linear_baselines",
             "epochs_run",
+            "by_date",
         )
     }
     for name in ("val", "test"):

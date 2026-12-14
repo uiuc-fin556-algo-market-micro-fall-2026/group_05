@@ -52,6 +52,29 @@ choice comes from. Nothing here is an empirical result.
 - **Hours.** The paper keeps 10:00-11:30 and 13:00-14:30. Tapes here cover 09:30-16:00
   unless `--start-seconds` / `--end-seconds` narrow it.
 
+## Optional departures for pre-training
+
+The defaults above reproduce the paper's settings. Three switches of
+`marketmaker.model.pretrain` adapt them to a US large-cap name; each run records which
+were used in `pretrain_metrics.json` and in the checkpoint.
+
+- `--alpha-from-train`. The fixed 1e-5 threshold is far below one tick of a
+  100-dollar stock (about 1e-4 of the price), so almost no row is "stationary". This
+  switch sets the threshold to the value that makes the three classes equally frequent
+  on the training dates.
+- `--price-reference window`. The released code divides each row's prices by that
+  row's own mid, so the 50 rows of an input carry no information about how the mid
+  moved across them, while the label compares the next k mids with the mean of the last
+  k and therefore depends on that movement. With this switch every price in a window is
+  expressed against the mid of the window's latest row, and the z-score is fitted on
+  training windows. Nothing after the latest row is used.
+- `--label-base last-mid`. Compares the next k mids with the current mid instead of
+  the mean of the last k, so the label contains only the move after the decision.
+
+Every pre-training run also reports two logistic regressions fitted on the training
+dates (best-level size imbalance alone, and imbalance plus the mid against its last-k
+mean) and the network's scores per validation and test date.
+
 ## Not decidable from the paper or the code
 
 Optimizer, learning rate, batch size and stopping rule for pre-training; whether
