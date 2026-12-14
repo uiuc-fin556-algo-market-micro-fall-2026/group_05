@@ -291,10 +291,15 @@ def relative_move(mid: np.ndarray, horizon: int = HORIZON, base: str = "past-mea
 
 
 def direction_labels(move: np.ndarray, alpha: float = ALPHA) -> np.ndarray:
-    """0 up, 1 stationary, 2 down; -1 where the move is undefined."""
+    """0 up, 1 stationary, 2 down; -1 where the move is undefined.
+
+    A move of exactly zero is always stationary, also when ``alpha`` is zero (which the
+    balanced threshold becomes once a third of the moves are exactly zero).
+    """
     labels = np.full(len(move), -1, dtype=np.int64)
     known = ~np.isnan(move)
     labels[known] = STATIONARY
-    labels[known & (move >= alpha)] = UP
-    labels[known & (move <= -alpha)] = DOWN
+    with np.errstate(invalid="ignore"):
+        labels[known & (move >= alpha) & (move > 0)] = UP
+        labels[known & (move <= -alpha) & (move < 0)] = DOWN
     return labels
