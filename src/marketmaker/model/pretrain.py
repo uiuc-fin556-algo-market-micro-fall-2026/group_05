@@ -160,6 +160,70 @@ def evaluate(
     return loss_sum / max(len(ends), 1), classification_report(labels, predicted)
 
 
+def hand_features(data: L3ModelData, rows: np.ndarray, horizon: int = HORIZON) -> np.ndarray:
+    """Two numbers per row, from rows at or before it: best-level size imbalance and the
+    mid against the mean of its last ``horizon`` values (the past half of the label)."""
+    ask_size = data.lob[rows, 1].astype(np.float64)
+    bid_size = data.lob[rows, 3].astype(np.float64)
+    imbalance = (bid_size - ask_size) / np.maximum(bid_size + ask_size, 1.0)
+    cumulative = np.concatenate([[0.0], np.cumsum(data.mid.astype(np.float64))])
+    past_mean = (cumulative[rows + 1] - cumulative[rows + 1 - horizon]) / horizon
+    momentum = data.mid[rows] / past_mean - 1.0
+    return np.stack([imbalance, momentum], axis=1)
+
+
+def linear_baselines(
+    data: L3ModelData,
+    ends: dict[str, np.ndarray],
+    labels: np.ndarray,
+    *,
+    horizon: int = HORIZON,
+) -> dict[str, object]:
+    """Logistic regressions on hand features, fitted on the training rows only.
+
+    They say whether the labels are predictable at all from the book (imbalance) and
+    how much of the label is the move that already happened (momentum, which the
+    network cannot see because each row's prices are divided by that row's mid).
+    """
+    features = {name: hand_features(data, rows, horizon) for name, rows in ends.items()}
+    mean = features["train"].mean(axis=0)
+    deviation = features["train"].std(axis=0) + 1e-12
+    out: dict[str, object] = {}
+    for label, columns in (("imbalance", [0]), ("imbalance_and_momentum", [0, 1])):
+        x = {
+            name: torch.from_numpy(((value - mean) / deviation)[:, columns]).float()
+            for name, value in features.items()
+        }
+        y = torch.from_numpy(labels[ends["train"]])
+        linear = nn.Linear(len(columns), 3)
+        nn.init.zeros_(linear.weight)
+        nn.init.zeros_(linear.bias)
+        optimizer = torch.optim.LBFGS(linear.parameters(), max_iter=200)
+
+        def closure(
+            linear: nn.Linear = linear,
+            optimizer: torch.optim.LBFGS = optimizer,
+            inputs: torch.Tensor = x["train"],
+            target: torch.Tensor = y,
+        ) -> torch.Tensor:
+            optimizer.zero_grad()
+            loss = nn.functional.cross_entropy(linear(inputs), target)
+            loss.backward()  # type: ignore[no-untyped-call]
+            return loss
+
+        optimizer.step(closure)  # type: ignore[no-untyped-call]
+        scores = {}
+        with torch.no_grad():
+            for name, rows in ends.items():
+                if len(rows):
+                    report = classification_report(
+                        labels[rows], linear(x[name]).argmax(dim=1).numpy()
+                    )
+                    scores[name] = {key: report[key] for key in ("samples", "accuracy", "macro_f1")}
+        out[label] = scores
+    return out
+
+
 def pretrain(
     data: L3ModelData,
     *,
@@ -200,6 +264,10 @@ def pretrain(
         },
     }
     torch.manual_seed(seed)
+    baselines = linear_baselines(data, windows.ends, labels, horizon=horizon)
+    report["linear_baselines"] = baselines
+    if log:
+        print(json.dumps({"linear_baselines": baselines}), file=sys.stderr, flush=True)
     model = AttnLOB()
     report["backbone_parameters"] = model.backbone_parameters()
     report["price_mean"] = windows.price_mean.tolist()
@@ -329,7 +397,14 @@ def main(argv: list[str] | None = None) -> int:
     (out / "pretrain_metrics.json").write_text(json.dumps(report, indent=2) + "\n", "utf-8")
     brief = {
         key: report[key]
-        for key in ("alpha", "alpha_source", "windows", "class_shares", "epochs_run")
+        for key in (
+            "alpha",
+            "alpha_source",
+            "windows",
+            "class_shares",
+            "linear_baselines",
+            "epochs_run",
+        )
     }
     for name in ("val", "test"):
         if name in report:

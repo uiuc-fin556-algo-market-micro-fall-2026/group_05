@@ -30,6 +30,8 @@ from marketmaker.model.dataset import build_model_data  # noqa: E402
 from marketmaker.model.pretrain import (  # noqa: E402
     balanced_alpha,
     classification_report,
+    hand_features,
+    linear_baselines,
     prepare_windows,
     pretrain,
     save_checkpoint,
@@ -204,6 +206,39 @@ def test_windows_stay_inside_one_session_and_one_split() -> None:
         prepare_windows(data, val_dates=("20000103",), test_dates=("20000104",))  # val before train
     with pytest.raises(ValueError):
         prepare_windows(data, test_dates=("20991231",))
+
+
+def test_linear_baselines_use_only_the_past_and_the_training_rows() -> None:
+    tapes = [event_tape(1, "20000103"), event_tape(2, "20000104"), event_tape(3, "20000105")]
+    data = build_model_data(tapes)
+    windows = prepare_windows(data, val_dates=("20000104",), test_dates=("20000105",))
+    rows = windows.ends["train"][:50]
+    features = hand_features(data, rows)
+    row = int(rows[7])
+    bid, ask = data.lob[row, 3], data.lob[row, 1]
+    assert features[7, 0] == pytest.approx((bid - ask) / (bid + ask))
+    assert features[7, 1] == pytest.approx(data.mid[row] / data.mid[row - 9 : row + 1].mean() - 1)
+    # A label that is exactly the sign of the past move is found by the momentum
+    # baseline and not by the imbalance one.
+    labels = np.full(len(data), -1, dtype=np.int64)
+    for name in windows.ends:
+        momentum = hand_features(data, windows.ends[name])[:, 1]
+        labels[windows.ends[name]] = np.where(momentum > 0, 0, np.where(momentum < 0, 2, 1))
+    scores = linear_baselines(data, windows.ends, labels)
+    assert scores["imbalance_and_momentum"]["test"]["accuracy"] > 0.85  # type: ignore[index]
+    assert (
+        scores["imbalance"]["test"]["accuracy"]  # type: ignore[index]
+        < scores["imbalance_and_momentum"]["test"]["accuracy"] - 0.1  # type: ignore[index]
+    )
+    # Validation and test rows do not move the fit.
+    changed = build_model_data(tapes[:1] + [event_tape(8, "20000104"), event_tape(9, "20000105")])
+    again = prepare_windows(changed, val_dates=("20000104",), test_dates=("20000105",))
+    labels_again = np.full(len(changed), -1, dtype=np.int64)
+    labels_again[again.ends["train"]] = labels[windows.ends["train"]]
+    for name in ("val", "test"):
+        labels_again[again.ends[name]] = 1
+    rerun = linear_baselines(changed, again.ends, labels_again)
+    assert rerun["imbalance"]["train"] == scores["imbalance"]["train"]  # type: ignore[index]
 
 
 def test_classification_report_arithmetic() -> None:
