@@ -424,3 +424,90 @@ def test_bridge_trains_reference_agents_on_the_queue_environment(tmp_path: Path)
         assert bound.EPISODE_LEN == 20 and bound.TRADE_UNIT == 100
         assert isinstance(bound.QuoteThroughEnv(None, "tick"), L3MarketMakingEnv)
     assert exp4.EPISODE_LEN == before["EPISODE_LEN"]
+
+
+def test_diagnostics_account_for_every_fill_and_match_the_scored_pnl(tmp_path: Path) -> None:
+    from marketmaker.model.dataset import assign_split
+    from marketmaker.model.diagnostics import diagnose_policy
+
+    tapes = [session_tape(3, day="20000101"), session_tape(4, day="20000102")]
+    data = with_features(tapes)
+    config = L3EnvConfig(fill_mode="touch", episode_len=40, max_spread=0.02)
+    assign_split(data, config.episode_len, 1, test_sessions=1)
+    starts = data.train_episode_starts + data.test_episode_starts
+
+    def tight(_obs, _env):  # type: ignore[no-untyped-def]
+        return 0.0, 0.0, False
+
+    report = diagnose_policy(data, config, tight, starts, markout_rows=(1, 5), rebates=(0.002,))
+    assert set(report) == {"20000101", "20000102"}
+    # Replay the same episodes by hand and compare the aggregates of the second date.
+    env = L3MarketMakingEnv(data, config)
+    pnls, shares, edge, mark = [], 0.0, 0.0, 0.0
+    _, hi = data.segments()[1]
+    for start in data.test_episode_starts:
+        env.reset(start)
+        done = False
+        while not done:
+            t = env.t
+            bid_i, ask_i = env.quote_prices(0.0, 0.0)
+            _, _, done, info = env.step(0.0, 0.0)
+            for qty, price_i, sign in ((info["bought"], bid_i, 1), (info["sold"], ask_i, -1)):
+                price = price_i / 10_000
+                shares += qty
+                edge += qty * sign * (data.mid[t] - price)
+                mark += qty * sign * (data.mid[min(t + 5, hi - 1)] - price)
+        pnls.append(env.cash)
+    row = report["20000102"]
+    assert shares > 0 and row["episodes"] == len(data.test_episode_starts)
+    assert row["pnl_mean_usd"] == pytest.approx(np.mean(pnls))
+    assert row["passive_shares_per_episode"] == pytest.approx(shares / len(pnls))
+    assert row["edge_at_quote_ticks_per_share"] == pytest.approx(edge / shares / 0.01)
+    assert row["markout_5_rows_ticks_per_share"] == pytest.approx(mark / shares / 0.01)
+    # A quote at the touch of a one-tick book sits half a tick from the mid or further.
+    assert row["edge_at_quote_ticks_per_share"] >= 0.5 - 1e-9
+    assert row["mean_bid_distance_ticks"] >= 0.5 - 1e-9 and row["mean_a2"] == 0.0
+    assert row["pnl_mean_usd_with_rebate_0.002"] == pytest.approx(
+        row["pnl_mean_usd"] + 0.002 * row["passive_shares_per_episode"]
+    )
+    # With the rebate in the environment itself the same policy earns exactly that much.
+    paid = diagnose_policy(
+        data, L3EnvConfig(**{**config.__dict__, "maker_rebate": 0.002}), tight, starts
+    )
+    assert paid["20000102"]["pnl_mean_usd"] == pytest.approx(row["pnl_mean_usd_with_rebate_0.002"])
+    assert row["closing_cost_usd_per_episode"] >= 0.0
+    assert row["mean_episode_seconds"] == pytest.approx(40.0)
+
+
+def test_saved_agents_are_scored_without_training_and_diagnostics_are_stored(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    pytest.importorskip("torch")
+    pytest.importorskip("paper_replication.rl.tickfill.exp4")
+    from marketmaker.model.bridge import run_experiment
+    from marketmaker.model.diagnostics import main as show
+    from marketmaker.model.run import synthetic_tapes
+
+    tapes = synthetic_tapes(sessions=2, seconds=400)
+    config = L3EnvConfig(max_spread=0.04, episode_len=20)
+    first = run_experiment(
+        tapes, config, tmp_path / "a", cppo_updates=1, ddqn_steps=1100, test_sessions=1
+    )
+    again = run_experiment(
+        tapes, config, tmp_path / "b", test_sessions=1, agents_dir=tmp_path / "a"
+    )
+    assert first["agents"] == "trained in this run" and again["agents"].startswith("loaded")
+    for mode in ("queue", "touch", "cross"):
+        for name in ("C-PPO", "D-DQN", "Fixed(50%)"):
+            assert again["results"][mode][name] == first["results"][mode][name], (mode, name)
+            by_date = again["diagnostics"]["test"][mode][name]
+            assert list(by_date) == ["20000102"]
+            assert by_date["20000102"]["pnl_mean_usd"] == pytest.approx(
+                first["results"][mode][name]["pnl_mean_usd"]
+            )
+    wide = again["diagnostics"]["test"]["queue"]["Fixed(100%)"]["20000102"]
+    tight = again["diagnostics"]["test"]["queue"]["Fixed(15%)"]["20000102"]
+    assert wide["mean_bid_distance_ticks"] > tight["mean_bid_distance_ticks"]
+    assert show([str(tmp_path / "b" / "metrics.json"), "--policy", "C-PPO", "AS"]) == 0
+    printed = capsys.readouterr().out
+    assert "C-PPO 20000102 n=" in printed and "AS 20000102" in printed and "D-DQN" not in printed

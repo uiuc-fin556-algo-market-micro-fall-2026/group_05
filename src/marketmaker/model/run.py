@@ -78,6 +78,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cppo-updates", type=int, default=300)
     parser.add_argument("--ddqn-steps", type=int, default=150_000)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--agents", type=Path, help="folder with cppo.pt and ddqn.pt to score instead of training"
+    )
     args = parser.parse_args(argv)
 
     repo_root = Path(__file__).resolve().parents[3]
@@ -115,6 +118,7 @@ def main(argv: list[str] | None = None) -> int:
         val_dates=tuple(args.val_dates),
         test_dates=tuple(args.test_dates),
         seed=args.seed,
+        agents_dir=args.agents,
     )
     summary["synthetic"] = bool(args.synthetic)
     (out / "metrics.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")

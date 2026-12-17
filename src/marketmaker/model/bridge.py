@@ -196,8 +196,12 @@ def run_experiment(
     test_dates: tuple[str, ...] = (),
     seed: int = 0,
     device: str = "cpu",
+    agents_dir: Path | None = None,
 ) -> dict[str, object]:
     """Train once, then evaluate every policy under each fill rule on the test episodes.
+
+    With ``agents_dir`` the two agents are loaded from ``cppo.pt`` and ``ddqn.pt`` of an
+    earlier run (same backbone and episode settings) instead of being trained again.
 
     Agents are trained under ``train_mode`` (default: ``config.fill_mode``) and the
     same trained agents and baselines are scored under every rule in ``fill_modes``,
@@ -220,8 +224,20 @@ def run_experiment(
         raise ValueError("not enough valid rows for both training and test episodes")
     train_config = replace(config, fill_mode=train_mode or config.fill_mode)
     with exp4_bound(data, train_config) as exp4:
-        cppo = exp4.train_cppo(data, seed=seed, updates=cppo_updates)
-        ddqn = exp4.train_ddqn(data, seed=seed, total_steps=ddqn_steps)
+        if agents_dir is None:
+            cppo = exp4.train_cppo(data, seed=seed, updates=cppo_updates)
+            ddqn = exp4.train_ddqn(data, seed=seed, total_steps=ddqn_steps)
+        else:
+            import torch
+
+            assert data.features is not None
+            obs_dim = data.features.shape[1] + 2
+            cppo = exp4.BetaActorCritic(obs_dim)
+            ddqn = exp4.DuelingQNet(obs_dim)
+            cppo.load_state_dict(torch.load(Path(agents_dir) / "cppo.pt", map_location="cpu"))
+            ddqn.load_state_dict(torch.load(Path(agents_dir) / "ddqn.pt", map_location="cpu"))
+            cppo.eval()
+            ddqn.eval()
 
     def score() -> dict[str, dict[str, dict[str, float]]]:
         table: dict[str, dict[str, dict[str, float]]] = {}
@@ -244,6 +260,21 @@ def run_experiment(
             results_val = score()
         finally:
             data.test_episode_starts = test_starts
+    from marketmaker.model.diagnostics import diagnose_policy
+
+    diagnostics: dict[str, dict[str, dict[str, object]]] = {}
+    for split, starts in (("val", data.val_episode_starts), ("test", data.test_episode_starts)):
+        if not starts:
+            continue
+        diagnostics[split] = {}
+        for mode in fill_modes:
+            mode_config = replace(config, fill_mode=mode)
+            with exp4_bound(data, mode_config) as exp4:
+                policies = exp4.make_policies(data, cppo, ddqn)
+                diagnostics[split][mode] = {
+                    name: diagnose_policy(data, mode_config, policy, starts)
+                    for name, policy in policies.items()
+                }
     by_date: dict[str, set[str]] = {"train": set(), "val": set(), "test": set()}
     for name, starts in (
         ("train", data.train_episode_starts),
@@ -271,6 +302,8 @@ def run_experiment(
         "seed": seed,
         "results": results,
         "results_val": results_val,
+        "diagnostics": diagnostics,
+        "agents": "trained in this run" if agents_dir is None else "loaded from an earlier run",
     }
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
