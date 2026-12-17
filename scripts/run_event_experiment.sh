@@ -37,7 +37,8 @@ CHECK_DIR="$RUNS/tapes_10s"
 TAPE_DIR="$RUNS/tapes_$TAG"
 NAME=${NAME:-}  # optional suffix that keeps several pre-training variants apart
 PRETRAIN_DIR="$RUNS/pretrain_$TAG$NAME"
-RL_DIR="$RUNS/rl_${TAG}_${TRAIN_MODE}$NAME"
+VARIANT=${VARIANT:-}  # optional suffix for a second scoring of the same backbone
+RL_DIR="$RUNS/rl_${TAG}_${TRAIN_MODE}$NAME$VARIANT"
 LOG_DIR="$RUNS/logs"
 mkdir -p "$CHECK_DIR" "$TAPE_DIR" "$LOG_DIR"
 
@@ -84,7 +85,8 @@ train() {
         --val-dates $VAL_DATES --test-dates $TEST_DATES \
         --train-mode "$TRAIN_MODE" --episode-len "$EPISODE_LEN" \
         --cppo-updates "$CPPO_UPDATES" --ddqn-steps "$DDQN_STEPS" ${RL_ARGS:-} \
-        2>"$LOG_DIR/rl_${TAG}_$TRAIN_MODE$NAME.err" | tee "$LOG_DIR/rl_${TAG}_$TRAIN_MODE$NAME.json"
+        2>"$LOG_DIR/rl_${TAG}_$TRAIN_MODE$NAME$VARIANT.err" |
+        tee "$LOG_DIR/rl_${TAG}_$TRAIN_MODE$NAME$VARIANT.json"
 }
 
 case "$STEP" in

@@ -71,6 +71,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--terminal-close", choices=("touch", "mid"), default="touch")
     parser.add_argument("--maker-rebate", type=float, default=0.0)
     parser.add_argument("--taker-fee", type=float, default=0.0)
+    parser.add_argument(
+        "--no-crossing-adds",
+        action="store_true",
+        help="queue rule: do not fill a quote from orders that later rest at or through it",
+    )
     parser.add_argument("--test-sessions", type=int, default=0, help="hold out the last N dates")
     parser.add_argument("--val-dates", nargs="*", default=[], help="YYYYMMDD validation dates")
     parser.add_argument("--test-dates", nargs="*", default=[], help="YYYYMMDD test dates")
@@ -105,6 +110,7 @@ def main(argv: list[str] | None = None) -> int:
         terminal_close=args.terminal_close,
         maker_rebate=args.maker_rebate,
         taker_fee=args.taker_fee,
+        crossing_adds=not args.no_crossing_adds,
     )
     summary = run_experiment(
         tapes,

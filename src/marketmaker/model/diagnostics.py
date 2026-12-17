@@ -9,6 +9,9 @@ session date, aggregates only:
   policy that only ever quotes as wide as it can is visible;
 - per passively traded share, in ticks: the edge against the mid at the decision row,
   and the markout against the mid ``h`` rows later (positive is in our favour);
+- under the queue rule: what filled us (executions through our price, executions
+  behind us at our price, orders that later rested at or through our price), how
+  often a quote kept its place, and the displayed shares ahead when joining a level;
 - the cost of the closing market orders, and PnL under a few maker rebates (a rebate
   does not change what a fixed policy does, so this is exact arithmetic).
 
@@ -107,6 +110,17 @@ def diagnose_policy(
                 "closing_cost_usd",
                 abs(shares_before_close) * abs(float(data.mid[end]) - float(side)),
             )
+        for key in (
+            "requotes",
+            "kept_quotes",
+            "queue_ahead_sum",
+            "queue_ahead_count",
+            "fill_through_shares",
+            "fill_behind_shares",
+            "fill_crossing_shares",
+            "fill_hidden_shares",
+        ):
+            add(key, env.stats[key])
         add("episodes", 1)
         add("seconds", (int(data.time_ns[env.t]) - int(data.time_ns[start])) / 1e9)
         pnls.setdefault(date, []).append(env.cash)
@@ -137,6 +151,14 @@ def diagnose_policy(
             "closing_shares_per_episode": acc.get("closing_shares", 0.0) / episodes,
             "closing_cost_usd_per_episode": acc.get("closing_cost_usd", 0.0) / episodes,
         }
+        if config.fill_mode == "queue":
+            placed = acc["requotes"] + acc["kept_quotes"]
+            row["share_of_quote_steps_kept_in_queue"] = acc["kept_quotes"] / max(placed, 1.0)
+            row["mean_shares_ahead_when_joining"] = acc["queue_ahead_sum"] / max(
+                acc["queue_ahead_count"], 1.0
+            )
+            for name in ("through", "behind", "crossing", "hidden"):
+                row[f"share_of_fills_{name}"] = acc[f"fill_{name}_shares"] / per_share
         for rows in markout_rows:
             row[f"markout_{rows}_rows_ticks_per_share"] = (
                 acc.get(f"markout_{rows}_usd", 0.0) / per_share / tick
@@ -180,6 +202,14 @@ def brief_lines(report: dict[str, object], split: str, mode: str) -> list[str]:
                 f"  edge={row['edge_at_quote_ticks_per_share']:+.2f} {marks} "
                 f"close={row['closing_cost_usd_per_episode']:.2f} {rebates}"
             )
+            if "share_of_fills_through" in row:
+                lines.append(
+                    f"  src thr={row['share_of_fills_through']:.2f} "
+                    f"beh={row['share_of_fills_behind']:.2f} "
+                    f"x={row['share_of_fills_crossing']:.2f} "
+                    f"kept={row['share_of_quote_steps_kept_in_queue']:.2f} "
+                    f"ahead={row['mean_shares_ahead_when_joining']:.0f}"
+                )
     return lines
 
 

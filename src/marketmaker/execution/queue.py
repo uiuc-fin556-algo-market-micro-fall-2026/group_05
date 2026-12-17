@@ -47,6 +47,10 @@ class Quote:
     # Opposite-side orders that would have traded with us instead of resting. A later
     # replace of one of them is the same liquidity, not new liquidity.
     consumed: set[int] = field(default_factory=set)
+    # Shares of the most recent ``advance`` call by what filled them: executions
+    # "through" our price, executions "behind" us at our price, "crossing" orders that
+    # rested at or through our price, and "hidden" trades through it.
+    last_fill: dict[str, int] = field(default_factory=dict)
 
 
 class QueueFillModel:
@@ -138,12 +142,14 @@ class QueueFillModel:
         ``until_ns`` stops the quote early (it was cancelled or replaced and the cancel
         took effect at that exchange time).
         """
+        quote.last_fill = {}
         if quote.remaining <= 0:
             return 0
         tape = self.tape
         price = quote.price
         is_bid = quote.side == BID
         total = 0
+        found = {"through": 0, "behind": 0, "crossing": 0, "hidden": 0}
 
         edge = self._bid_exec_min[row] if is_bid else self._ask_exec_max[row]
         if edge is not None and (edge <= price if is_bid else edge >= price):
@@ -159,6 +165,7 @@ class QueueFillModel:
                 through = level < price if is_bid else level > price
                 if through or (level == price and tape.exec_order_seq[i] > quote.priority_seq):
                     total += tape.exec_qty[i]
+                    found["through" if through else "behind"] += tape.exec_qty[i]
 
         if self.crossing_adds:
             edge = self._ask_add_min[row] if is_bid else self._bid_add_max[row]
@@ -176,6 +183,7 @@ class QueueFillModel:
                         quote.consumed.add(tape.add_order_id[i])
                     elif level <= price if is_bid else level >= price:
                         total += tape.add_qty[i]
+                        found["crossing"] += tape.add_qty[i]
                         quote.consumed.add(tape.add_order_id[i])
 
         if self.hidden_through:
@@ -189,9 +197,18 @@ class QueueFillModel:
                     level = tape.hidden_price[i]
                     if level < price if is_bid else level > price:
                         total += tape.hidden_qty[i]
+                        found["hidden"] += tape.hidden_qty[i]
 
         filled = min(quote.remaining, total)
         quote.remaining -= filled
+        # Attribute the capped fill in a fixed order; the sources are not time-ordered
+        # against each other, so this is an accounting convention, not a sequence.
+        left = filled
+        for name, amount in found.items():
+            taken = min(left, amount)
+            if taken:
+                quote.last_fill[name] = taken
+            left -= taken
         return filled
 
 

@@ -227,7 +227,15 @@ class L3MarketMakingEnv:
             "kept_quotes": 0.0,
             "queue_ahead_sum": 0.0,
             "queue_ahead_count": 0.0,
+            "fill_through_shares": 0.0,
+            "fill_behind_shares": 0.0,
+            "fill_crossing_shares": 0.0,
+            "fill_hidden_shares": 0.0,
         }
+
+    def _count_sources(self, quote: Quote) -> None:
+        for name, shares in quote.last_fill.items():
+            self.stats[f"fill_{name}_shares"] += shares
 
     def _model(self, t: int) -> QueueFillModel:
         index = int(self.d.row_tape[t])
@@ -258,6 +266,7 @@ class L3MarketMakingEnv:
             # inventory cap allows.
             current.remaining = min(current.remaining, qty)
             filled = model.advance(current, row)
+            self._count_sources(current)
             self._quotes[side] = current
             return filled
         filled = 0
@@ -273,11 +282,13 @@ class L3MarketMakingEnv:
             # quote can still trade.
             stop = int(self.d.time_ns[t]) + self.cfg.latency_ns
             got = model.advance(current, row, until_ns=stop)
+            self._count_sources(current)
             filled += got
             if replacement is not None:
                 replacement.remaining = max(0, replacement.remaining - got)
         if replacement is not None and replacement.remaining > 0:
             filled += model.advance(replacement, row)
+            self._count_sources(replacement)
         self._quotes[side] = replacement
         return filled
 

@@ -511,3 +511,31 @@ def test_saved_agents_are_scored_without_training_and_diagnostics_are_stored(
     assert show([str(tmp_path / "b" / "metrics.json"), "--policy", "C-PPO", "AS"]) == 0
     printed = capsys.readouterr().out
     assert "C-PPO 20000102 n=" in printed and "AS 20000102" in printed and "D-DQN" not in printed
+
+
+def test_queue_diagnostics_say_what_filled_each_share() -> None:
+    from marketmaker.model.dataset import assign_split
+    from marketmaker.model.diagnostics import diagnose_policy
+
+    data = with_features([session_tape(5, seconds=400)])
+    config = L3EnvConfig(fill_mode="queue", episode_len=40, max_spread=0.02)
+    assign_split(data, config.episode_len, 1, train_frac=0.5)
+    starts = data.train_episode_starts + data.test_episode_starts
+
+    def tight(_obs, _env):  # type: ignore[no-untyped-def]
+        return 0.0, 0.0, False
+
+    row = diagnose_policy(data, config, tight, starts)["20000101"]
+    assert row["passive_shares_per_episode"] > 0
+    parts = [row[f"share_of_fills_{name}"] for name in ("through", "behind", "crossing", "hidden")]
+    assert sum(parts) == pytest.approx(1.0) and row["share_of_fills_hidden"] == 0.0
+    assert 0.0 <= row["share_of_quote_steps_kept_in_queue"] <= 1.0
+    assert row["mean_shares_ahead_when_joining"] >= 0.0
+    off = diagnose_policy(
+        data, L3EnvConfig(**{**config.__dict__, "crossing_adds": False}), tight, starts
+    )["20000101"]
+    assert off["share_of_fills_crossing"] == 0.0
+    touch = diagnose_policy(
+        data, L3EnvConfig(**{**config.__dict__, "fill_mode": "touch"}), tight, starts
+    )["20000101"]
+    assert "share_of_fills_through" not in touch
