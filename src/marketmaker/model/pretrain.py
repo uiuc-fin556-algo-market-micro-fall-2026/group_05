@@ -404,6 +404,9 @@ def pretrain(
                 "train_loss": loss_sum / len(train_index),
                 "val_loss": val_loss,
                 "val_macro_f1": float(val_report["macro_f1"]),  # type: ignore[arg-type]
+                "val_score_move_correlation": float(
+                    val_report["direction"].get("score_move_correlation", 0.0)  # type: ignore[union-attr]
+                ),
                 "seconds": time.time() - started,
             }
         )
