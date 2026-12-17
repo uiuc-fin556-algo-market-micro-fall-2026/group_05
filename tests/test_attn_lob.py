@@ -521,3 +521,20 @@ def test_log_size_checkpoint_feeds_the_rl_bridge(tmp_path: Path) -> None:
     torch.save(state, checkpoint)
     attach_features(alone, str(checkpoint))
     assert not np.allclose(alone.features, data.features[lo:hi], atol=1e-6)
+
+
+def test_drop_stationary_trains_on_directional_rows_only() -> None:
+    tapes = [event_tape(1, "20000103"), event_tape(2, "20000104")]
+    data = build_model_data(tapes)
+    torch.set_num_threads(2)
+    kwargs = dict(test_dates=("20000104",), alpha=None, epochs=1, batch=128, label_base="last-mid")
+    _, full = pretrain(data, **kwargs)  # type: ignore[arg-type]
+    _, directional = pretrain(data, drop_stationary=True, **kwargs)  # type: ignore[arg-type]
+    share = full["class_shares"]["train"]["stationary"]  # type: ignore[index]
+    assert directional["drop_stationary"] is True and full["drop_stationary"] is False
+    assert directional["training_windows_used"] == pytest.approx(
+        full["training_windows_used"] * (1 - share), abs=1
+    )
+    # The test rows and their labels are the same either way.
+    assert directional["test"]["samples"] == full["test"]["samples"]  # type: ignore[index]
+    assert directional["class_shares"] == full["class_shares"]

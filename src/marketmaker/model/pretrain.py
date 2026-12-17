@@ -33,6 +33,7 @@ from marketmaker.model.attn_lob import (
     ALPHA,
     CHECKPOINT_FORMAT,
     HORIZON,
+    STATIONARY,
     WINDOW,
     AttnLOB,
     direction_labels,
@@ -317,6 +318,7 @@ def pretrain(
     price_reference: str = "row",
     label_base: str = "past-mean",
     size_scaling: str = "window-max",
+    drop_stationary: bool = False,
 ) -> tuple[AttnLOB, dict[str, object]]:
     """Train on the training dates; ``alpha=None`` balances classes on them."""
     windows = prepare_windows(
@@ -335,6 +337,12 @@ def pretrain(
     train_alpha = balanced_alpha(windows.move[windows.ends["train"]])
     used_alpha = train_alpha if alpha is None else alpha
     labels = direction_labels(windows.move, used_alpha)
+    if drop_stationary:
+        # Train on rows whose label is up or down only, so the whole gradient is about
+        # direction. Validation and test rows are untouched.
+        train_ends = train_ends[labels[train_ends] != STATIONARY]
+        if not len(train_ends):
+            raise ValueError("no directional training windows")
     report: dict[str, object] = {
         "format": CHECKPOINT_FORMAT,
         "window": window,
@@ -342,6 +350,8 @@ def pretrain(
         "price_reference": price_reference,
         "label_base": label_base,
         "size_scaling": size_scaling,
+        "drop_stationary": drop_stationary,
+        "training_windows_used": int(len(train_ends)),
         "lr": lr,
         "batch": batch,
         "patience": patience,
@@ -486,6 +496,11 @@ def main(argv: list[str] | None = None) -> int:
         help="divide each size column by its maximum in the window (paper) or use "
         "log(1 + size) z-scored on the training dates",
     )
+    parser.add_argument(
+        "--drop-stationary",
+        action="store_true",
+        help="train only on rows labelled up or down (a check of directional learning)",
+    )
     parser.add_argument("--horizon", type=int, default=HORIZON, help="label horizon k in rows")
     parser.add_argument("--stride", type=int, default=1, help="keep every N-th training window")
     parser.add_argument("--epochs", type=int, default=20)
@@ -516,6 +531,7 @@ def main(argv: list[str] | None = None) -> int:
             price_reference=args.price_reference,
             label_base=args.label_base,
             size_scaling=args.size_scaling,
+            drop_stationary=args.drop_stationary,
             stride=args.stride,
             epochs=args.epochs,
             patience=args.patience,
