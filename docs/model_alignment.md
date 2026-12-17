@@ -68,6 +68,11 @@ were used in `pretrain_metrics.json` and in the checkpoint.
   k and therefore depends on that movement. With this switch every price in a window is
   expressed against the mid of the window's latest row, and the z-score is fitted on
   training windows. Nothing after the latest row is used.
+- `--size-scaling log`. The max-norm divides each size column by its own largest
+  value in the window; with heavy-tailed displayed sizes one large order shrinks the
+  rest of the window, and the bid and ask columns get different divisors. This switch
+  feeds `log(1 + size)`, z-scored per column on the training dates, so the difference
+  between the bid and ask columns is the order-book imbalance.
 - `--label-base last-mid`. Compares the next k mids with the current mid instead of
   the mean of the last k, so the label contains only the move after the decision.
 

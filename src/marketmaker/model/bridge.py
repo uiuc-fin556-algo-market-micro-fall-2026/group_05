@@ -105,6 +105,7 @@ def attach_features(
         AttnLOB,
         fit_price_stats,
         gather_windows,
+        log_sizes,
         scale_rows,
         window_price_inputs,
         window_size_max,
@@ -140,6 +141,16 @@ def attach_features(
         else:
             scaled = torch.from_numpy(scale_rows(data.lob[lo:hi], price_mean, price_std)).to(device)
         size_max = torch.from_numpy(window_size_max(data.lob[lo:hi], window)).to(device)
+        if state is not None and state.get("size_scaling", "window-max") == "log":
+            scaled = torch.from_numpy(
+                log_sizes(
+                    scaled.cpu().numpy(),
+                    data.lob[lo:hi],
+                    np.asarray(state["size_mean"], dtype=np.float64),
+                    np.asarray(state["size_std"], dtype=np.float64),
+                )
+            ).to(device)
+            size_max = torch.ones_like(size_max)
         ends = torch.arange(window - 1, hi - lo, device=device)
         with torch.no_grad():
             for chunk in torch.split(ends, 1024):

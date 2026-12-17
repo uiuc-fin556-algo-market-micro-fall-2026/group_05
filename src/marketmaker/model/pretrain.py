@@ -37,8 +37,10 @@ from marketmaker.model.attn_lob import (
     AttnLOB,
     direction_labels,
     fit_price_stats,
+    fit_size_stats,
     fit_window_price_stats,
     gather_windows,
+    log_sizes,
     relative_move,
     scale_rows,
     window_price_inputs,
@@ -61,6 +63,8 @@ class WindowSet:
     price_mean: np.ndarray  # (20,) fitted on the valid rows of the training dates
     price_std: np.ndarray
     anchor: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None
+    size_mean: np.ndarray | None = None  # set under size_scaling="log"
+    size_std: np.ndarray | None = None
 
     def gather(self, index: torch.Tensor, window: int = WINDOW) -> torch.Tensor:
         return gather_windows(self.scaled, self.size_max, index, window, self.anchor)
@@ -75,6 +79,7 @@ def prepare_windows(
     horizon: int = HORIZON,
     price_reference: str = "row",
     label_base: str = "past-mean",
+    size_scaling: str = "window-max",
 ) -> WindowSet:
     """Scale every row and list the rows usable as window ends, per split.
 
@@ -86,6 +91,8 @@ def prepare_windows(
     """
     if price_reference not in ("row", "window"):
         raise ValueError("price_reference must be 'row' or 'window'")
+    if size_scaling not in ("window-max", "log"):
+        raise ValueError("size_scaling must be 'window-max' or 'log'")
     sessions = [tape.session for tape in data.tapes]
     _, val, test = split_dates(sessions, val_dates=val_dates, test_dates=test_dates)
     size_max = np.zeros((len(data), 2 * data.depth), dtype=np.float32)
@@ -121,6 +128,11 @@ def prepare_windows(
             torch.from_numpy(price_mean.astype(np.float32)),
             torch.from_numpy(price_std.astype(np.float32)),
         )
+    size_mean = size_std = None
+    if size_scaling == "log":
+        size_mean, size_std = fit_size_stats(data.lob[training_row])
+        rows = torch.from_numpy(log_sizes(rows.numpy(), data.lob, size_mean, size_std))
+        size_peak = torch.ones_like(size_peak)
     return WindowSet(
         price_mean=price_mean,
         price_std=price_std,
@@ -129,6 +141,8 @@ def prepare_windows(
         move=move,
         ends=joined,
         anchor=anchor,
+        size_mean=size_mean,
+        size_std=size_std,
     )
 
 
@@ -302,6 +316,7 @@ def pretrain(
     log: bool = False,
     price_reference: str = "row",
     label_base: str = "past-mean",
+    size_scaling: str = "window-max",
 ) -> tuple[AttnLOB, dict[str, object]]:
     """Train on the training dates; ``alpha=None`` balances classes on them."""
     windows = prepare_windows(
@@ -312,6 +327,7 @@ def pretrain(
         horizon=horizon,
         price_reference=price_reference,
         label_base=label_base,
+        size_scaling=size_scaling,
     )
     train_ends = windows.ends["train"][:: max(stride, 1)]
     if not len(train_ends):
@@ -325,6 +341,7 @@ def pretrain(
         "horizon": horizon,
         "price_reference": price_reference,
         "label_base": label_base,
+        "size_scaling": size_scaling,
         "lr": lr,
         "batch": batch,
         "patience": patience,
@@ -346,6 +363,9 @@ def pretrain(
     report["backbone_parameters"] = model.backbone_parameters()
     report["price_mean"] = windows.price_mean.tolist()
     report["price_std"] = windows.price_std.tolist()
+    if windows.size_mean is not None and windows.size_std is not None:
+        report["size_mean"] = windows.size_mean.tolist()
+        report["size_std"] = windows.size_std.tolist()
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
     generator = torch.Generator().manual_seed(seed)
     val_ends = windows.ends["val"] if len(windows.ends["val"]) else train_ends
@@ -423,6 +443,9 @@ def save_checkpoint(model: AttnLOB, report: dict[str, object], path: Path) -> No
             "alpha": report["alpha"],
             "price_reference": report["price_reference"],
             "label_base": report["label_base"],
+            "size_scaling": report["size_scaling"],
+            "size_mean": report.get("size_mean"),
+            "size_std": report.get("size_std"),
             "price_mean": report["price_mean"],
             "price_std": report["price_std"],
         },
@@ -456,6 +479,13 @@ def main(argv: list[str] | None = None) -> int:
         help="compare the next k mids with the mean of the last k (paper) or with the "
         "current mid only",
     )
+    parser.add_argument(
+        "--size-scaling",
+        choices=("window-max", "log"),
+        default="window-max",
+        help="divide each size column by its maximum in the window (paper) or use "
+        "log(1 + size) z-scored on the training dates",
+    )
     parser.add_argument("--horizon", type=int, default=HORIZON, help="label horizon k in rows")
     parser.add_argument("--stride", type=int, default=1, help="keep every N-th training window")
     parser.add_argument("--epochs", type=int, default=20)
@@ -485,6 +515,7 @@ def main(argv: list[str] | None = None) -> int:
             horizon=args.horizon,
             price_reference=args.price_reference,
             label_base=args.label_base,
+            size_scaling=args.size_scaling,
             stride=args.stride,
             epochs=args.epochs,
             patience=args.patience,
@@ -508,6 +539,7 @@ def main(argv: list[str] | None = None) -> int:
         for key in (
             "price_reference",
             "label_base",
+            "size_scaling",
             "alpha",
             "alpha_source",
             "windows",

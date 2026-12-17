@@ -201,6 +201,32 @@ def window_price_inputs(lob: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return out.astype(np.float32), mid
 
 
+def fit_size_stats(lob: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Per-column mean and deviation of ``log(1 + size)``. Fit on training rows only."""
+    logs = np.log1p(np.asarray(lob, dtype=np.float64)[:, 1::2])
+    if not len(logs):
+        raise ValueError("no rows to fit the size scaling on")
+    return logs.mean(axis=0), logs.std(axis=0) + 1e-7
+
+
+def log_sizes(
+    rows: np.ndarray, lob: np.ndarray, size_mean: np.ndarray, size_std: np.ndarray
+) -> np.ndarray:
+    """``rows`` with its size columns replaced by z-scored ``log(1 + size)``.
+
+    The paper's max-norm divides every size column by its own largest value in the
+    window. Displayed sizes are heavy-tailed, so one large order shrinks the other 49
+    rows towards zero, and the bid and ask columns get different divisors, which
+    distorts their ratio. On a log scale the difference between the bid and ask columns
+    *is* the order-book imbalance, and a fixed scale fitted on the training dates keeps
+    columns comparable. Pair with a size maximum of ones in :func:`gather_windows`.
+    """
+    out = np.array(rows, dtype=np.float32, copy=True)
+    logs = np.log1p(np.asarray(lob, dtype=np.float64)[:, 1::2])
+    out[:, 1::2] = np.clip((logs - size_mean) / size_std, -PRICE_CLIP, PRICE_CLIP)
+    return out
+
+
 def gather_windows(
     scaled: Tensor,
     size_max: Tensor,

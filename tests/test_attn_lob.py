@@ -20,8 +20,10 @@ from marketmaker.model.attn_lob import (  # noqa: E402
     AttnLOB,
     direction_labels,
     fit_price_stats,
+    fit_size_stats,
     fit_window_price_stats,
     gather_windows,
+    log_sizes,
     relative_move,
     scale_rows,
     stationary_prices,
@@ -447,3 +449,75 @@ def test_direction_report_sees_a_signal_that_accuracy_would_miss() -> None:
     assert classification_report(labels, predicted)["accuracy"] < 0.37
     flat = direction_report(move, labels, np.ones(n, dtype=np.int64), np.zeros(n))
     assert flat == {"directional_rows": 0}
+
+
+def test_log_sizes_keep_the_imbalance_and_are_fitted_on_training_rows() -> None:
+    rng = np.random.default_rng(5)
+    n = 300
+    lob = np.empty((n, 40))
+    for level in range(10):
+        lob[:, 4 * level] = 100.01 + 0.01 * level
+        lob[:, 4 * level + 2] = 100.00 - 0.01 * level
+        lob[:, 4 * level + 1] = np.round(np.exp(rng.normal(5, 1.5, n)))  # heavy-tailed
+        lob[:, 4 * level + 3] = np.round(np.exp(rng.normal(5, 1.5, n)))
+    mean, std = fit_size_stats(lob[:200])
+    assert mean.shape == std.shape == (20,)
+    rows = log_sizes(scale_rows(lob, *fit_price_stats(lob[:200])), lob, mean, std)
+    assert rows.dtype == np.float32
+    assert np.allclose(rows[:, 1], (np.log1p(lob[:, 1]) - mean[0]) / std[0], atol=1e-5)
+    assert np.allclose(rows[:200, 1::2].mean(axis=0), 0, atol=1e-4)
+    assert np.array_equal(rows[:, 0::2], scale_rows(lob, *fit_price_stats(lob[:200]))[:, 0::2])
+    # Later rows do not move the fitted scale.
+    changed = lob.copy()
+    changed[200:, 1::2] *= 50
+    assert np.array_equal(fit_size_stats(changed[:200])[0], mean)
+    # The bid-minus-ask difference of the best level tracks the imbalance far better than
+    # the max-normed columns do.
+    imbalance = (lob[:, 3] - lob[:, 1]) / (lob[:, 3] + lob[:, 1])
+    log_gap = rows[:, 3] * std[1] - rows[:, 1] * std[0]
+    peak = window_size_max(lob, 50)
+    ends = np.arange(49, n)
+    max_gap = lob[ends, 3] / peak[ends, 1] - lob[ends, 1] / peak[ends, 0]
+    assert np.corrcoef(log_gap, imbalance)[0, 1] > 0.9
+    assert np.corrcoef(log_gap[ends], imbalance[ends])[0, 1] > (
+        np.corrcoef(max_gap, imbalance[ends])[0, 1] + 0.1
+    )
+    # With a size maximum of ones the gathered window carries the log sizes unchanged.
+    windows = gather_windows(torch.from_numpy(rows), torch.ones(n, 20), torch.tensor([120]), 50)
+    assert torch.equal(windows[0, :, 1::2], torch.from_numpy(rows[71:121, 1::2]))
+
+
+def test_log_size_checkpoint_feeds_the_rl_bridge(tmp_path: Path) -> None:
+    tapes = [event_tape(1, "20000103"), event_tape(2, "20000104")]
+    data = build_model_data(tapes)
+    torch.set_num_threads(2)
+    with pytest.raises(ValueError):
+        prepare_windows(data, size_scaling="rank")
+    model, report = pretrain(
+        data,
+        test_dates=("20000104",),
+        alpha=None,
+        stride=4,
+        epochs=1,
+        batch=128,
+        price_reference="window",
+        label_base="last-mid",
+        size_scaling="log",
+        horizon=1,
+    )
+    assert report["size_scaling"] == "log" and len(report["size_mean"]) == 20  # type: ignore[arg-type]
+    checkpoint = tmp_path / "attn_lob.pt"
+    save_checkpoint(model, report, checkpoint)
+    from marketmaker.model.bridge import attach_features
+
+    attach_features(data, str(checkpoint))
+    assert data.features is not None and np.isfinite(data.features).all()
+    lo, hi = data.segments()[1]
+    alone = build_model_data(tapes[1:2])
+    attach_features(alone, str(checkpoint))
+    assert np.allclose(alone.features, data.features[lo:hi], atol=1e-6)
+    state = torch.load(checkpoint, weights_only=False)
+    state["size_scaling"] = "window-max"
+    torch.save(state, checkpoint)
+    attach_features(alone, str(checkpoint))
+    assert not np.allclose(alone.features, data.features[lo:hi], atol=1e-6)
