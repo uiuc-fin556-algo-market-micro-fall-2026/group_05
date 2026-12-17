@@ -167,6 +167,26 @@ def classification_report(labels: np.ndarray, predicted: np.ndarray) -> dict[str
     }
 
 
+def direction_report(
+    move: np.ndarray, labels: np.ndarray, predicted: np.ndarray, score: np.ndarray
+) -> dict[str, float]:
+    """How well a prediction orders and signs the move, beyond three-class accuracy.
+
+    ``score`` is P(up) - P(down). A weak but real signal barely moves three-class
+    accuracy, so the correlation of the score with the realised move and the share of
+    correct signs among rows where both the prediction and the label are directional
+    are reported next to it.
+    """
+    out: dict[str, float] = {}
+    if len(move) > 2 and np.std(score) > 0 and np.std(move) > 0:
+        out["score_move_correlation"] = float(np.corrcoef(score, move)[0, 1])
+    both = (labels != 1) & (predicted != 1)
+    out["directional_rows"] = int(both.sum())
+    if both.any():
+        out["sign_match_when_both_directional"] = float((labels[both] == predicted[both]).mean())
+    return out
+
+
 def evaluate(
     model: AttnLOB,
     windows: WindowSet,
@@ -180,6 +200,7 @@ def evaluate(
     model.eval()
     loss_sum = 0.0
     predicted = np.empty(len(ends), dtype=np.int64)
+    score = np.empty(len(ends), dtype=np.float64)
     with torch.no_grad():
         for lo in range(0, len(ends), batch):
             index = torch.from_numpy(ends[lo : lo + batch])
@@ -187,7 +208,11 @@ def evaluate(
             target = torch.from_numpy(labels[lo : lo + batch])
             loss_sum += float(nn.functional.cross_entropy(logits, target, reduction="sum"))
             predicted[lo : lo + batch] = logits.argmax(dim=1).numpy()
-    return loss_sum / max(len(ends), 1), classification_report(labels, predicted)
+            chance = logits.softmax(dim=1)
+            score[lo : lo + batch] = (chance[:, 0] - chance[:, 2]).numpy()
+    report = classification_report(labels, predicted)
+    report["direction"] = direction_report(windows.move[ends], labels, predicted, score)
+    return loss_sum / max(len(ends), 1), report
 
 
 def hand_features(data: L3ModelData, rows: np.ndarray, horizon: int = HORIZON) -> np.ndarray:
@@ -208,6 +233,7 @@ def linear_baselines(
     labels: np.ndarray,
     *,
     horizon: int = HORIZON,
+    move: np.ndarray | None = None,
 ) -> dict[str, object]:
     """Logistic regressions on hand features, fitted on the training rows only.
 
@@ -246,10 +272,15 @@ def linear_baselines(
         with torch.no_grad():
             for name, rows in ends.items():
                 if len(rows):
-                    report = classification_report(
-                        labels[rows], linear(x[name]).argmax(dim=1).numpy()
-                    )
+                    logits = linear(x[name])
+                    guess = logits.argmax(dim=1).numpy()
+                    report = classification_report(labels[rows], guess)
                     scores[name] = {key: report[key] for key in ("samples", "accuracy", "macro_f1")}
+                    if move is not None:
+                        chance = logits.softmax(dim=1)
+                        scores[name]["direction"] = direction_report(
+                            move[rows], labels[rows], guess, (chance[:, 0] - chance[:, 2]).numpy()
+                        )
         out[label] = scores
     return out
 
@@ -307,7 +338,7 @@ def pretrain(
         },
     }
     torch.manual_seed(seed)
-    baselines = linear_baselines(data, windows.ends, labels, horizon=horizon)
+    baselines = linear_baselines(data, windows.ends, labels, horizon=horizon, move=windows.move)
     report["linear_baselines"] = baselines
     if log:
         print(json.dumps({"linear_baselines": baselines}), file=sys.stderr, flush=True)
@@ -376,6 +407,7 @@ def pretrain(
                 "loss": loss,
                 "class_shares": class_shares(labels[day]),
                 **{key: day_report[key] for key in ("samples", "accuracy", "macro_f1")},
+                "direction": day_report["direction"],
             }
     report["by_date"] = by_date
     return model, report

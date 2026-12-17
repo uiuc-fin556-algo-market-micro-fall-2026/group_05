@@ -32,6 +32,7 @@ from marketmaker.model.dataset import build_model_data  # noqa: E402
 from marketmaker.model.pretrain import (  # noqa: E402
     balanced_alpha,
     classification_report,
+    direction_report,
     hand_features,
     linear_baselines,
     prepare_windows,
@@ -426,3 +427,23 @@ def test_window_reference_trains_and_feeds_the_rl_bridge(tmp_path: Path) -> None
     torch.save(state, checkpoint)
     attach_features(alone, str(checkpoint))
     assert not np.allclose(alone.features, data.features[lo:hi], atol=1e-6)
+
+
+def test_direction_report_sees_a_signal_that_accuracy_would_miss() -> None:
+    rng = np.random.default_rng(0)
+    n = 20_000
+    score = rng.normal(0, 1, n)
+    move = 0.1 * score + rng.normal(0, 1, n)  # weak but real
+    labels = np.where(move > 0.43, 0, np.where(move < -0.43, 2, 1))
+    predicted = np.where(score > 0.43, 0, np.where(score < -0.43, 2, 1))
+    report = direction_report(move, labels, predicted, score)
+    assert report["score_move_correlation"] == pytest.approx(0.1, abs=0.02)
+    both = (labels != 1) & (predicted != 1)
+    assert report["directional_rows"] == int(both.sum())
+    assert report["sign_match_when_both_directional"] == pytest.approx(
+        (labels[both] == predicted[both]).mean()
+    )
+    assert 0.52 < report["sign_match_when_both_directional"] < 0.62
+    assert classification_report(labels, predicted)["accuracy"] < 0.37
+    flat = direction_report(move, labels, np.ones(n, dtype=np.int64), np.zeros(n))
+    assert flat == {"directional_rows": 0}
