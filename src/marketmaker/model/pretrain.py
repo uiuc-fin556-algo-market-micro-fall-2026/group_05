@@ -380,6 +380,14 @@ def pretrain(
     generator = torch.Generator().manual_seed(seed)
     val_ends = windows.ends["val"] if len(windows.ends["val"]) else train_ends
     report["early_stopping_on"] = "validation dates" if len(windows.ends["val"]) else "training"
+    if drop_stationary:
+        # Pick the epoch on the same question the network is trained on. Scored on all
+        # three classes, a network that has just learned direction looks worse (it never
+        # says "stationary"), so the weights from before it learned would be kept.
+        directional = val_ends[labels[val_ends] != STATIONARY]
+        if len(directional):
+            val_ends = directional
+            report["early_stopping_on"] += ", up/down rows only"  # type: ignore[operator]
     best_loss = float("inf")
     best_state = {k: v.clone() for k, v in model.state_dict().items()}
     history: list[dict[str, float]] = []

@@ -538,3 +538,5 @@ def test_drop_stationary_trains_on_directional_rows_only() -> None:
     # The test rows and their labels are the same either way.
     assert directional["test"]["samples"] == full["test"]["samples"]  # type: ignore[index]
     assert directional["class_shares"] == full["class_shares"]
+    assert directional["early_stopping_on"] == "training, up/down rows only"
+    assert full["early_stopping_on"] == "training"
