@@ -575,3 +575,22 @@ def test_lean_moves_the_far_side_and_the_policies_follow_the_imbalance() -> None
     env.t = start + 1
     policies["Lean(15%,+1t)"](env.obs(), env)
     assert env.lean_usd == 0.0
+
+
+def test_baselines_only_scores_the_rule_policies_without_training(tmp_path: Path) -> None:
+    pytest.importorskip("torch")
+    pytest.importorskip("paper_replication.rl.tickfill.exp4")
+    from marketmaker.model.bridge import run_experiment
+    from marketmaker.model.run import synthetic_tapes
+
+    tapes = synthetic_tapes(sessions=2, seconds=400)
+    config = L3EnvConfig(max_spread=0.04, episode_len=20)
+    summary = run_experiment(tapes, config, tmp_path / "base", test_sessions=1, baselines_only=True)
+    assert summary["agents"] == "none (baselines only)"
+    for mode in ("queue", "touch", "cross"):
+        names = set(summary["results"][mode])
+        assert "C-PPO" not in names and "D-DQN" not in names
+        assert {"Random", "Fixed(15%)", "AS", "Lean(15%,+2t)"} <= names
+        assert set(summary["diagnostics"]["test"][mode]) == names
+    assert (tmp_path / "base" / "metrics.json").exists()
+    assert not (tmp_path / "base" / "cppo.pt").exists()

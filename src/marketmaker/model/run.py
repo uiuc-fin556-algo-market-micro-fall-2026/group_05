@@ -84,6 +84,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ddqn-steps", type=int, default=150_000)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
+        "--baselines-only",
+        action="store_true",
+        help="train nothing and score only the rule-based policies",
+    )
+    parser.add_argument(
         "--agents", type=Path, help="folder with cppo.pt and ddqn.pt to score instead of training"
     )
     args = parser.parse_args(argv)
@@ -125,6 +130,7 @@ def main(argv: list[str] | None = None) -> int:
         test_dates=tuple(args.test_dates),
         seed=args.seed,
         agents_dir=args.agents,
+        baselines_only=args.baselines_only,
     )
     summary["synthetic"] = bool(args.synthetic)
     (out / "metrics.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")

@@ -242,11 +242,14 @@ def run_experiment(
     seed: int = 0,
     device: str = "cpu",
     agents_dir: Path | None = None,
+    baselines_only: bool = False,
 ) -> dict[str, object]:
     """Train once, then evaluate every policy under each fill rule on the test episodes.
 
     With ``agents_dir`` the two agents are loaded from ``cppo.pt`` and ``ddqn.pt`` of an
     earlier run (same backbone and episode settings) instead of being trained again.
+    With ``baselines_only`` nothing is trained and only the rule-based policies are
+    scored (the two agent rows are left out), for questions about the simulator alone.
 
     Agents are trained under ``train_mode`` (default: ``config.fill_mode``) and the
     same trained agents and baselines are scored under every rule in ``fill_modes``,
@@ -269,7 +272,11 @@ def run_experiment(
         raise ValueError("not enough valid rows for both training and test episodes")
     train_config = replace(config, fill_mode=train_mode or config.fill_mode)
     with exp4_bound(data, train_config) as exp4:
-        if agents_dir is None:
+        if baselines_only:
+            assert data.features is not None
+            cppo = exp4.BetaActorCritic(data.features.shape[1] + 2)
+            ddqn = exp4.DuelingQNet(data.features.shape[1] + 2)
+        elif agents_dir is None:
             cppo = exp4.train_cppo(data, seed=seed, updates=cppo_updates)
             ddqn = exp4.train_ddqn(data, seed=seed, total_steps=ddqn_steps)
         else:
@@ -284,12 +291,18 @@ def run_experiment(
             cppo.eval()
             ddqn.eval()
 
+    def all_policies(exp4: Any) -> dict[str, Any]:
+        policies = exp4.make_policies(data, cppo, ddqn)
+        policies.update(lean_policies(data, config))
+        if baselines_only:
+            del policies["C-PPO"], policies["D-DQN"]
+        return dict(policies)
+
     def score() -> dict[str, dict[str, dict[str, float]]]:
         table: dict[str, dict[str, dict[str, float]]] = {}
         for mode in fill_modes:
             with exp4_bound(data, replace(config, fill_mode=mode)) as exp4:
-                policies = exp4.make_policies(data, cppo, ddqn)
-                policies.update(lean_policies(data, config))
+                policies = all_policies(exp4)
                 table[mode] = {
                     name: exp4.evaluate_policy(data, policy) for name, policy in policies.items()
                 }
@@ -316,8 +329,7 @@ def run_experiment(
         for mode in fill_modes:
             mode_config = replace(config, fill_mode=mode)
             with exp4_bound(data, mode_config) as exp4:
-                policies = exp4.make_policies(data, cppo, ddqn)
-                policies.update(lean_policies(data, config))
+                policies = all_policies(exp4)
                 diagnostics[split][mode] = {
                     name: diagnose_policy(data, mode_config, policy, starts)
                     for name, policy in policies.items()
@@ -350,13 +362,18 @@ def run_experiment(
         "results": results,
         "results_val": results_val,
         "diagnostics": diagnostics,
-        "agents": "trained in this run" if agents_dir is None else "loaded from an earlier run",
+        "agents": "none (baselines only)"
+        if baselines_only
+        else "trained in this run"
+        if agents_dir is None
+        else "loaded from an earlier run",
     }
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     (out / "metrics.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-    import torch
+    if not baselines_only:
+        import torch
 
-    torch.save(cppo.state_dict(), out / "cppo.pt")
-    torch.save(ddqn.state_dict(), out / "ddqn.pt")
+        torch.save(cppo.state_dict(), out / "cppo.pt")
+        torch.save(ddqn.state_dict(), out / "ddqn.pt")
     return summary

@@ -2,7 +2,7 @@
 # Event-grid experiment for one symbol: tapes -> Attn-LOB pre-training -> RL agents.
 #
 #   DATA=<Part 1 dataset root> RUNS=<output root outside the repo> \
-#       scripts/run_event_experiment.sh [tapes|pretrain|train|all]
+#       scripts/run_event_experiment.sh [tapes|pretrain|train|baselines|all]
 #
 # Everything written goes under $RUNS, which must be outside the repository: tapes hold
 # row-level decoded market data and stay on the authorized machine.
@@ -33,6 +33,16 @@ MODEL_REPO=${MODEL_REPO:-"$REPO/../market-making-paper-replication"}
 export PYTHONPATH="$REPO/src:$MODEL_REPO/src${PYTHONPATH:+:$PYTHONPATH}"
 
 TAG="${SYMBOL}_ev${EVERY}"
+# Optional intraday window for the event tape, in seconds after local midnight
+# (e.g. START_SECONDS=36000 END_SECONDS=41400 for 10:00-11:30). Unset: the tape
+# builder's regular-session default. The 10-second check tape always covers the day.
+WINDOW_ARGS=""
+if [ -n "${START_SECONDS:-}" ] || [ -n "${END_SECONDS:-}" ]; then
+    START_SECONDS=${START_SECONDS:-34200}
+    END_SECONDS=${END_SECONDS:-57600}
+    TAG="${TAG}_${START_SECONDS}-${END_SECONDS}"
+    WINDOW_ARGS="--start-seconds $START_SECONDS --end-seconds $END_SECONDS"
+fi
 CHECK_DIR="$RUNS/tapes_10s"
 TAPE_DIR="$RUNS/tapes_$TAG"
 NAME=${NAME:-}  # optional suffix that keeps several pre-training variants apart
@@ -55,6 +65,7 @@ build_tapes() {
             if [ ! -s "$TAPE_DIR/${SYMBOL}_$date.json.gz" ]; then
                 python -m marketmaker.execution.build_tape --mbo-root "$DATA" \
                     --symbol "$SYMBOL" --session "$date" --sample-events "$EVERY" \
+                    $WINDOW_ARGS \
                     --output "$TAPE_DIR/${SYMBOL}_$date.json.gz" \
                     >"$LOG_DIR/tape_${TAG}_$date.json"
             fi
@@ -89,8 +100,19 @@ train() {
         tee "$LOG_DIR/rl_${TAG}_$TRAIN_MODE$NAME$VARIANT.json"
 }
 
+baselines() {
+    # Rule-based policies only: no backbone checkpoint and no agent training.
+    # shellcheck disable=SC2086
+    python -m marketmaker.model.run --tapes "$TAPE_DIR" --out "$RL_DIR" \
+        --baselines-only --val-dates $VAL_DATES --test-dates $TEST_DATES \
+        --train-mode "$TRAIN_MODE" --episode-len "$EPISODE_LEN" ${RL_ARGS:-} \
+        2>"$LOG_DIR/rl_${TAG}_$TRAIN_MODE$NAME$VARIANT.err" |
+        tee "$LOG_DIR/rl_${TAG}_$TRAIN_MODE$NAME$VARIANT.json"
+}
+
 case "$STEP" in
     tapes) build_tapes ;;
+    baselines) baselines ;;
     pretrain) pretrain ;;
     train) train ;;
     all) build_tapes && pretrain && train ;;
