@@ -167,8 +167,39 @@ def diagnose_policy(
             row[f"pnl_mean_usd_with_rebate_{rebate}"] = float(pnl.mean()) + rebate * (
                 shares / episodes
             )
+        # One number per episode (not market data), in episode order, so two policies
+        # replayed over the same episodes can be compared pairwise.
+        row["pnl_by_episode_usd"] = [round(float(x), 4) for x in pnl]  # type: ignore[assignment]
         out[date] = row
     return out
+
+
+def paired_lines(report: dict[str, object], split: str, mode: str, versus: str) -> list[str]:
+    """Each policy's PnL minus ``versus`` on the same episodes, with a paired standard error.
+
+    Policies are replayed from identical start rows, so most of the episode-to-episode
+    noise (what the market did) is common to both and cancels in the difference.
+    """
+    table = report["diagnostics"][split][mode]  # type: ignore[index]
+    if versus not in table:
+        raise ValueError(f"no policy named {versus!r} in this report")
+    lines = []
+    for name, by_date in table.items():
+        if name == versus:
+            continue
+        for date, row in by_date.items():
+            base = table[versus].get(date, {}).get("pnl_by_episode_usd")
+            mine = row.get("pnl_by_episode_usd")
+            if not base or not mine or len(base) != len(mine):
+                lines.append(f"{name} - {versus} {date}: no per-episode PnL to pair")
+                continue
+            diff = np.asarray(mine) - np.asarray(base)
+            error = float(diff.std(ddof=1) / np.sqrt(len(diff))) if len(diff) > 1 else 0.0
+            ratio = f" t={diff.mean() / error:+.1f}" if error > 0 else ""
+            lines.append(
+                f"{name} - {versus} {date}: {diff.mean():+.2f}+-{error:.2f} n={len(diff)}{ratio}"
+            )
+    return lines
 
 
 def brief_lines(report: dict[str, object], split: str, mode: str) -> list[str]:
@@ -219,8 +250,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--split", choices=("val", "test"), default="test")
     parser.add_argument("--mode", default="queue")
     parser.add_argument("--policy", nargs="*", help="only these policy names")
+    parser.add_argument(
+        "--versus", help="print each policy's paired PnL difference against this policy"
+    )
     args = parser.parse_args(argv)
     report = json.loads(args.metrics.read_text(encoding="utf-8"))
+    if args.versus:
+        lines = paired_lines(report, args.split, args.mode, args.versus)
+        if args.policy:
+            lines = [line for line in lines if line.split(" - ")[0] in args.policy]
+        print("\n".join(lines))
+        return 0
     if args.policy:
         table = report["diagnostics"][args.split][args.mode]
         report["diagnostics"][args.split][args.mode] = {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -594,3 +595,35 @@ def test_baselines_only_scores_the_rule_policies_without_training(tmp_path: Path
         assert set(summary["diagnostics"]["test"][mode]) == names
     assert (tmp_path / "base" / "metrics.json").exists()
     assert not (tmp_path / "base" / "cppo.pt").exists()
+
+
+def test_paired_difference_uses_the_same_episodes(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    from marketmaker.model.diagnostics import main as show
+    from marketmaker.model.diagnostics import paired_lines
+
+    def row(values: list[float]) -> dict[str, object]:
+        return {"pnl_by_episode_usd": values}
+
+    report: dict[str, object] = {
+        "diagnostics": {
+            "test": {
+                "queue": {
+                    # Episode noise of +-100 is shared; B is exactly 1, 2, 3 better than A.
+                    "A": {"d1": row([100.0, -100.0, 50.0])},
+                    "B": {"d1": row([101.0, -98.0, 53.0])},
+                    "C": {"d1": row([1.0, 2.0])},
+                }
+            }
+        }
+    }
+    lines = paired_lines(report, "test", "queue", "A")
+    assert lines[0] == "B - A d1: +2.00+-0.58 n=3 t=+3.5"
+    assert lines[1] == "C - A d1: no per-episode PnL to pair"
+    with pytest.raises(ValueError):
+        paired_lines(report, "test", "queue", "missing")
+    path = tmp_path / "metrics.json"
+    path.write_text(json.dumps(report))
+    assert show([str(path), "--versus", "A", "--policy", "B"]) == 0
+    assert capsys.readouterr().out.strip() == "B - A d1: +2.00+-0.58 n=3 t=+3.5"
