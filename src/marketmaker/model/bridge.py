@@ -72,6 +72,40 @@ def exp4_bound(data: L3ModelData, config: L3EnvConfig) -> Iterator[Any]:
             setattr(exp4, name, value)
 
 
+LEAN_POLICIES = (  # name, quoted width as a share of max_spread, lean in ticks
+    ("Lean(15%,+1t)", 0.15, 1.0),
+    ("Lean(15%,+2t)", 0.15, 2.0),
+    ("Lean(15%,-2t)", 0.15, -2.0),  # deliberately the wrong way round
+    ("Lean(50%,+2t)", 0.5, 2.0),
+)
+
+
+def lean_policies(data: L3ModelData, config: L3EnvConfig) -> dict[str, Any]:
+    """Fixed-width quotes whose centre follows the best-level size imbalance.
+
+    ``imbalance = (bid size - ask size) / (bid size + ask size)`` of the row the quote is
+    made on, so nothing later than the decision is used. The centre moves by
+    ``ticks * imbalance``: with more size on the bid the ask is pulled away and the bid
+    stays. These are not learned; they ask whether the imbalance signal is worth money
+    under each fill rule. The ``-2t`` policy leans the wrong way as a check that any
+    gain comes from the signal and not from quoting one-sided.
+    """
+    bid_size = data.lob[:, 3]
+    ask_size = data.lob[:, 1]
+    total = bid_size + ask_size
+    imbalance = np.divide(bid_size - ask_size, total, out=np.zeros(len(total)), where=total > 0)
+    tick_usd = config.tick * 1e-4
+
+    def make(width: float, ticks: float) -> Any:
+        def policy(obs: Any, env: Any) -> tuple[float, float, bool]:
+            env.lean_usd = ticks * tick_usd * float(imbalance[env.t])
+            return 0.0, width, False
+
+        return policy
+
+    return {name: make(width, ticks) for name, width, ticks in LEAN_POLICIES}
+
+
 def attach_features(
     data: L3ModelData,
     checkpoint: str | None,
@@ -255,6 +289,7 @@ def run_experiment(
         for mode in fill_modes:
             with exp4_bound(data, replace(config, fill_mode=mode)) as exp4:
                 policies = exp4.make_policies(data, cppo, ddqn)
+                policies.update(lean_policies(data, config))
                 table[mode] = {
                     name: exp4.evaluate_policy(data, policy) for name, policy in policies.items()
                 }
@@ -282,6 +317,7 @@ def run_experiment(
             mode_config = replace(config, fill_mode=mode)
             with exp4_bound(data, mode_config) as exp4:
                 policies = exp4.make_policies(data, cppo, ddqn)
+                policies.update(lean_policies(data, config))
                 diagnostics[split][mode] = {
                     name: diagnose_policy(data, mode_config, policy, starts)
                     for name, policy in policies.items()

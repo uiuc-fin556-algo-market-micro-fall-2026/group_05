@@ -139,6 +139,19 @@ The environment keeps a quote working while its price is unchanged (it keeps its
 and sends it to the back when the price changes. `latency_ns` delays both the new
 quote going live and the old quote's cancel; orders that arrive in between stay ahead.
 
+## Imbalance-leaning baselines
+
+The reference action space (and the authors' simulator) moves the quote centre only
+against inventory: with no position the two quotes sit symmetrically around the mid,
+whatever the model thinks about direction. To measure whether a directional signal is
+worth money under each fill rule, every run also scores four rule-based policies,
+`Lean(width, ticks)`: a fixed quoted width whose centre is shifted by
+`ticks * imbalance`, with `imbalance = (bid size - ask size) / (bid size + ask size)`
+at the best level of the decision row. `Lean(15%,-2t)` leans the wrong way on purpose,
+as a check that a gain comes from the signal and not from quoting one-sided. They are
+not learned and use nothing later than the decision row. The agents cannot use this
+shift; it is a diagnostic, not part of the replication.
+
 ## Assumptions and known limits
 
 - No market impact: historical participants do not react to our quote. The rule is exact

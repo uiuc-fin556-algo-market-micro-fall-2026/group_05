@@ -414,6 +414,7 @@ def test_bridge_trains_reference_agents_on_the_queue_environment(tmp_path: Path)
     for table in summary["results"].values():
         assert set(table) == {
             "C-PPO", "D-DQN", "Random", "Fixed(15%)", "Fixed(50%)", "Fixed(100%)", "AS",
+            "Lean(15%,+1t)", "Lean(15%,+2t)", "Lean(15%,-2t)", "Lean(50%,+2t)",
         }  # fmt: skip
         assert all(np.isfinite(m["pnl_mean_usd"]) for m in table.values())
     assert (tmp_path / "run" / "metrics.json").exists()
@@ -505,6 +506,9 @@ def test_saved_agents_are_scored_without_training_and_diagnostics_are_stored(
             assert by_date["20000102"]["pnl_mean_usd"] == pytest.approx(
                 first["results"][mode][name]["pnl_mean_usd"]
             )
+    for name in ("Lean(15%,+1t)", "Lean(15%,+2t)", "Lean(15%,-2t)", "Lean(50%,+2t)"):
+        assert name in again["results"]["queue"]
+        assert again["diagnostics"]["test"]["queue"][name]["20000102"]["episodes"] > 0
     wide = again["diagnostics"]["test"]["queue"]["Fixed(100%)"]["20000102"]
     tight = again["diagnostics"]["test"]["queue"]["Fixed(15%)"]["20000102"]
     assert wide["mean_bid_distance_ticks"] > tight["mean_bid_distance_ticks"]
@@ -539,3 +543,35 @@ def test_queue_diagnostics_say_what_filled_each_share() -> None:
         data, L3EnvConfig(**{**config.__dict__, "fill_mode": "touch"}), tight, starts
     )["20000101"]
     assert "share_of_fills_through" not in touch
+
+
+def test_lean_moves_the_far_side_and_the_policies_follow_the_imbalance() -> None:
+    from marketmaker.model.bridge import lean_policies
+
+    data = with_features([session_tape()])
+    start = episode_starts(data, 30, 50)[0]
+    config = L3EnvConfig()
+    env = L3MarketMakingEnv(data, config)
+    env.reset(start)
+    flat = env.quote_prices(0.0, 0.15)
+    env.lean_usd = 2 * TICK * 1e-4
+    up = env.quote_prices(0.0, 0.15)
+    env.lean_usd = -2 * TICK * 1e-4
+    down = env.quote_prices(0.0, 0.15)
+    # Leaning up lifts the ask and never lifts the bid past the touch; and the reverse.
+    assert up[1] > flat[1] and up[0] <= data.bid_i[start]
+    assert down[0] < flat[0] and down[1] >= data.ask_i[start]
+    env.reset(start)
+    assert env.lean_usd == 0.0 and env.quote_prices(0.0, 0.15) == flat
+
+    data.lob[start, 3], data.lob[start, 1] = 900.0, 100.0  # bid-heavy: expect a lift
+    data.lob[start + 1, 3], data.lob[start + 1, 1] = 0.0, 0.0  # empty: no lean, no error
+    policies = lean_policies(data, config)
+    env.reset(start)
+    assert policies["Lean(15%,+2t)"](env.obs(), env) == (0.0, 0.15, False)
+    assert env.lean_usd == pytest.approx(2 * TICK * 1e-4 * 0.8)
+    policies["Lean(15%,-2t)"](env.obs(), env)
+    assert env.lean_usd == pytest.approx(-2 * TICK * 1e-4 * 0.8)
+    env.t = start + 1
+    policies["Lean(15%,+1t)"](env.obs(), env)
+    assert env.lean_usd == 0.0

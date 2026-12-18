@@ -82,6 +82,10 @@ class L3MarketMakingEnv:
         self.shares = 0
         self.cash = 0.0
         self.prev_value = 0.0
+        # Signed shift of the quote centre in USD, set by a policy before it returns.
+        # The reference actions can only lean against inventory; this is the one way a
+        # view on direction can move the quotes. Zero unless a policy sets it.
+        self.lean_usd = 0.0
         self.stats: dict[str, float] = {}
         self._reset_stats()
 
@@ -108,6 +112,7 @@ class L3MarketMakingEnv:
         self.shares = 0
         self.cash = 0.0
         self.prev_value = 0.0
+        self.lean_usd = 0.0
         self._quotes = {BID: None, ASK: None}
         self._reset_stats()
         return self.obs()
@@ -201,7 +206,7 @@ class L3MarketMakingEnv:
         mid = float(d.mid[t])
         delta = float(np.clip(a1, 0.0, 1.0)) * cfg.max_bias
         width = float(np.clip(a2, 0.0, 1.0)) * cfg.max_spread
-        center = mid - float(np.sign(self.shares)) * delta
+        center = mid - float(np.sign(self.shares)) * delta + self.lean_usd
         tick = cfg.tick
         scale = PRICE_SCALE * tick
         # The small epsilon keeps a price that is exactly on the grid on that tick.
