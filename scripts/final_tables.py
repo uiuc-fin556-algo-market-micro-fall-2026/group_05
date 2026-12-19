@@ -356,6 +356,8 @@ def section_fill_rules(runs: dict, out: list[str]) -> None:
     subjects += [(base, "Fixed(15%)", "Fixed, at the touch"), (base, "Random", "Random")]
     if seeds:
         subjects += [(runs[seeds[0]], agent, f"{agent} seed {seeds[0][2:]}") for agent in AGENTS]
+    if "_tuned_modes" in runs:
+        subjects += [(runs["_tuned_modes"], agent, f"{agent} tuned") for agent in AGENTS]
     dates = dates_of(base, "test")
     out.append("### What the fill rule changes (test dates)\n")
     out.append(
