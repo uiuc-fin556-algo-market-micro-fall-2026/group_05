@@ -13,6 +13,7 @@ Requires PyTorch and ``paper_replication`` in the active environment.
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, replace
@@ -22,7 +23,7 @@ from typing import Any
 import numpy as np
 
 from marketmaker.execution.tape import DayTape
-from marketmaker.model.dataset import L3ModelData, assign_split, build_model_data
+from marketmaker.model.dataset import PRICE_SCALE, L3ModelData, assign_split, build_model_data
 from marketmaker.model.env import FILL_MODES, L3EnvConfig, L3MarketMakingEnv
 
 WINDOW = 50
@@ -104,6 +105,103 @@ def lean_policies(data: L3ModelData, config: L3EnvConfig) -> dict[str, Any]:
         return policy
 
     return {name: make(width, ticks) for name, width, ticks in LEAN_POLICIES}
+
+
+AS_SKEWS = (0.5, 2.0, 8.0)  # ticks of reservation shift per trade unit at episode start
+AS_KAPPAS = (0.5, 1.5, 4.0)  # decay of fill intensity per tick of distance
+AS_VOL_WINDOW = 1000  # decision rows of trailing mid changes behind the variance
+AS_MIN_CHANGES = 30  # fewer valid changes than this: fall back to the training level
+
+
+def as_name(skew: float, kappa: float) -> str:
+    return f"AS(g{skew:g},k{kappa:g})"
+
+
+def trailing_variance(data: L3ModelData, tick_usd: float) -> tuple[np.ndarray, float]:
+    """Mean squared mid change (ticks squared per decision row) known at each row.
+
+    Row ``t`` uses the changes that end at rows ``t - AS_VOL_WINDOW + 1 .. t`` of its own
+    session, so nothing after the decision is read. A change counts only when both of its
+    rows are valid. The second value is the same statistic over every row of the training
+    sessions; rows with too few valid changes behind them take that level instead.
+    """
+    n = len(data)
+    squared = np.zeros(n)
+    counted = np.zeros(n)
+    for lo, hi in data.segments():
+        if hi - lo < 2:
+            continue
+        ok = data.valid[lo + 1 : hi] & data.valid[lo : hi - 1]
+        change = np.diff(data.mid[lo:hi]) / tick_usd
+        squared[lo + 1 : hi] = np.where(ok, change**2, 0.0)
+        counted[lo + 1 : hi] = ok
+    train_tapes = sorted({int(data.row_tape[s]) for s in data.train_episode_starts})
+    in_train = np.isin(data.row_tape, train_tapes)
+    train_count = float(counted[in_train].sum())
+    reference = float(squared[in_train].sum()) / train_count if train_count else 0.0
+    variance = np.full(n, reference)
+    for lo, hi in data.segments():
+        total = np.concatenate([[0.0], np.cumsum(squared[lo:hi])])
+        count = np.concatenate([[0.0], np.cumsum(counted[lo:hi])])
+        back = np.maximum(np.arange(1, hi - lo + 1) - AS_VOL_WINDOW, 0)
+        window_total = total[1:] - total[back]
+        window_count = count[1:] - count[back]
+        enough = window_count >= AS_MIN_CHANGES
+        variance[lo:hi] = np.where(enough, window_total / np.maximum(window_count, 1.0), reference)
+    return variance, reference
+
+
+def as_policies(data: L3ModelData, config: L3EnvConfig) -> dict[str, Any]:
+    """Avellaneda-Stoikov quotes on a small parameter grid, in ticks and decision rows.
+
+    With inventory ``q`` in trade units, variance ``s2`` of the mid per row and ``left``
+    rows to the end of the episode::
+
+        reservation price = mid - q * gamma * s2 * left
+        quoted width      = gamma * s2 * left + (2 / gamma) * ln(1 + gamma / kappa)
+
+    ``s2`` is the trailing variance of :func:`trailing_variance`, so quotes widen and
+    lean harder when the market moves more. ``gamma`` is fixed per policy as
+    ``skew / (training variance * episode_len)``: under training-day volatility one
+    trade unit moves the reservation price by ``skew`` ticks at the start of an episode.
+    ``kappa`` is per tick. The result is expressed through the two reference actions, so
+    these policies quote inside exactly the range the learned agents have (bias capped
+    at ``max_bias``, width at ``max_spread``). Parameters are meant to be chosen on the
+    validation dates; see ``selected_on_validation`` in the experiment summary.
+    """
+    tick_usd = config.tick * PRICE_SCALE
+    variance, reference = trailing_variance(data, tick_usd)
+
+    def make(skew: float, kappa: float) -> Any:
+        gamma = skew / (reference * config.episode_len) if reference > 0 else 0.0
+        base = (2.0 / gamma) * math.log1p(gamma / kappa) if gamma > 0 else 2.0 / kappa
+
+        def policy(obs: Any, env: Any) -> tuple[float, float, bool]:
+            left = 1.0 - (env.t - env.start) / config.episode_len
+            ratio = float(variance[env.t]) / reference if reference > 0 else 1.0
+            risk = skew * ratio * left  # gamma * s2 * left, in ticks per trade unit
+            bias = abs(env.inv) * risk * tick_usd
+            width = (risk + base) * tick_usd
+            a1 = min(1.0, bias / config.max_bias) if config.max_bias > 0 else 0.0
+            a2 = min(1.0, width / config.max_spread) if config.max_spread > 0 else 0.0
+            return a1, a2, False
+
+        return policy
+
+    return {as_name(g, k): make(g, k) for g in AS_SKEWS for k in AS_KAPPAS}
+
+
+POLICY_FAMILIES = {"AS grid": "AS(", "Fixed": "Fixed(", "Lean": "Lean("}
+
+
+def select_on_validation(table: dict[str, dict[str, float]]) -> dict[str, str]:
+    """Per family of rule policies, the member with the best mean validation PnL."""
+    chosen: dict[str, str] = {}
+    for family, prefix in POLICY_FAMILIES.items():
+        members = {name: m["pnl_mean_usd"] for name, m in table.items() if name.startswith(prefix)}
+        if members:
+            chosen[family] = max(sorted(members), key=lambda name: members[name])
+    return chosen
 
 
 def attach_features(
@@ -243,6 +341,7 @@ def run_experiment(
     device: str = "cpu",
     agents_dir: Path | None = None,
     baselines_only: bool = False,
+    as_grid: bool = False,
 ) -> dict[str, object]:
     """Train once, then evaluate every policy under each fill rule on the test episodes.
 
@@ -250,6 +349,7 @@ def run_experiment(
     earlier run (same backbone and episode settings) instead of being trained again.
     With ``baselines_only`` nothing is trained and only the rule-based policies are
     scored (the two agent rows are left out), for questions about the simulator alone.
+    With ``as_grid`` the Avellaneda-Stoikov grid of :func:`as_policies` is scored too.
 
     Agents are trained under ``train_mode`` (default: ``config.fill_mode``) and the
     same trained agents and baselines are scored under every rule in ``fill_modes``,
@@ -294,6 +394,8 @@ def run_experiment(
     def all_policies(exp4: Any) -> dict[str, Any]:
         policies = exp4.make_policies(data, cppo, ddqn)
         policies.update(lean_policies(data, config))
+        if as_grid:
+            policies.update(as_policies(data, config))
         if baselines_only:
             del policies["C-PPO"], policies["D-DQN"]
         return dict(policies)
@@ -361,6 +463,8 @@ def run_experiment(
         "seed": seed,
         "results": results,
         "results_val": results_val,
+        # Chosen on validation dates under the training fill rule; never on test dates.
+        "selected_on_validation": select_on_validation(results_val.get(train_config.fill_mode, {})),
         "diagnostics": diagnostics,
         "agents": "none (baselines only)"
         if baselines_only

@@ -89,6 +89,11 @@ def main(argv: list[str] | None = None) -> int:
         help="train nothing and score only the rule-based policies",
     )
     parser.add_argument(
+        "--as-grid",
+        action="store_true",
+        help="also score the Avellaneda-Stoikov parameter grid (chosen on validation dates)",
+    )
+    parser.add_argument(
         "--agents", type=Path, help="folder with cppo.pt and ddqn.pt to score instead of training"
     )
     args = parser.parse_args(argv)
@@ -131,6 +136,7 @@ def main(argv: list[str] | None = None) -> int:
         seed=args.seed,
         agents_dir=args.agents,
         baselines_only=args.baselines_only,
+        as_grid=args.as_grid,
     )
     summary["synthetic"] = bool(args.synthetic)
     (out / "metrics.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
@@ -146,6 +152,7 @@ def main(argv: list[str] | None = None) -> int:
             "split_dates": summary["split_dates"],
             "backbone": summary["backbone"],
             "synthetic": summary["synthetic"],
+            "selected_on_validation": summary["selected_on_validation"],
             "mean_test_pnl_usd_by_fill_rule": compact,
         },
         sys.stdout,

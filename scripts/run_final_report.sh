@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Run matrix behind the final report, for one symbol, on the eleven-session split:
+#
+#   train 03-18 03-19 03-21 03-24 03-25 | validate 03-27 04-02 |
+#   test 04-10 04-22 04-25, with 04-07 (tariff sell-off) reported apart as a stress day
+#
+#   DATA=<Part 1 dataset root> RUNS=<output root outside the repo> \
+#       scripts/run_final_report.sh SYMBOL STEP
+#
+# The tape folder under $RUNS must hold exactly those eleven sessions (every tape that
+# is not a validation or test date trains) and `run_event_experiment.sh pretrain` must
+# have been run with the same NAME. Steps start their jobs in parallel and wait:
+#
+#   baselines  rule policies only, with the Avellaneda-Stoikov grid; the member of each
+#              family to report is the one chosen on the validation dates
+#   seeds      C-PPO and D-DQN for each seed in $SEEDS (default "0 1 2")
+#   ladder     seed 0 again at other training budgets ($LADDER, in C-PPO updates;
+#              0 is the untrained agent), as the convergence evidence
+#   latency    the seed-0 agents and the rule policies scored again with 5 ms latency
+#   zeta       seed 0 with a ten times smaller inventory penalty
+set -euo pipefail
+
+SYMBOL=${1:?usage: run_final_report.sh SYMBOL STEP}
+STEP=${2:?usage: run_final_report.sh SYMBOL STEP}
+: "${RUNS:?set RUNS to an output folder outside the repository}"
+HERE=$(cd "$(dirname "$0")" && pwd)
+
+export SYMBOL
+export EVERY=${EVERY:-10}
+export NAME=${NAME:-_f}
+export VAL_DATES=${VAL_DATES:-"20250327 20250402"}
+export TEST_DATES=${TEST_DATES:-"20250407 20250410 20250422 20250425"}
+# The RL code has no thread option; a few threads per job and many jobs side by side.
+export OMP_NUM_THREADS=${OMP_NUM_THREADS:-4}
+
+TAG="${SYMBOL}_ev${EVERY}"
+case "$SYMBOL" in
+    NVDA)  # about half a basis point of half spread: the busiest 90 minutes are enough
+        export START_SECONDS=36000 END_SECONDS=41400
+        export EPISODE_LEN=${EPISODE_LEN:-5000}
+        LIMITS=${LIMITS:-}
+        UPDATES=${UPDATES:-100}
+        DDQN=${DDQN:-2000000}
+        TAG="${TAG}_${START_SECONDS}-${END_SECONDS}"
+        ;;
+    INTC)  # one-tick spread most of the day: quotes limited to four cents wide
+        export EPISODE_LEN=${EPISODE_LEN:-2000}
+        LIMITS=${LIMITS:-"--max-spread 0.04 --max-bias 0.02"}
+        UPDATES=${UPDATES:-100}
+        DDQN=${DDQN:-1000000}
+        ;;
+    *)
+        : "${EPISODE_LEN:?set EPISODE_LEN for $SYMBOL}"
+        export EPISODE_LEN
+        LIMITS=${LIMITS:-}
+        UPDATES=${UPDATES:-100}
+        DDQN=${DDQN:-1000000}
+        ;;
+esac
+SEED0_DIR="$RUNS/rl_${TAG}_queue${NAME}_s0"
+
+launch() {  # variant, C-PPO updates, D-DQN steps, extra arguments, event-script step
+    VARIANT=$1 CPPO_UPDATES=$2 DDQN_STEPS=$3 RL_ARGS="$LIMITS $4" \
+        "$HERE/run_event_experiment.sh" "$5" >/dev/null &
+}
+
+case "$STEP" in
+    baselines)
+        launch _base 0 0 "--as-grid" baselines
+        ;;
+    seeds)
+        for seed in ${SEEDS:-0 1 2}; do
+            launch "_s$seed" "$UPDATES" "$DDQN" "--seed $seed" train
+        done
+        ;;
+    ladder)
+        for updates in ${LADDER:-0 50 200}; do
+            steps=$((DDQN * updates / UPDATES))
+            launch "_s0_b$updates" "$updates" "$steps" "--seed 0" train
+        done
+        ;;
+    latency)
+        launch _s0_lat5 0 0 "--seed 0 --agents $SEED0_DIR --latency-us 5000" train
+        launch _base_lat5 0 0 "--as-grid --latency-us 5000" baselines
+        ;;
+    zeta)
+        launch _s0_z001 "$UPDATES" "$DDQN" "--seed 0 --zeta 0.001" train
+        ;;
+    *)
+        echo "unknown step: $STEP" >&2
+        exit 2
+        ;;
+esac
+
+failed=0
+for job in $(jobs -p); do wait "$job" || failed=1; done
+exit "$failed"

@@ -627,3 +627,108 @@ def test_paired_difference_uses_the_same_episodes(
     path.write_text(json.dumps(report))
     assert show([str(path), "--versus", "A", "--policy", "B"]) == 0
     assert capsys.readouterr().out.strip() == "B - A d1: +2.00+-0.58 n=3 t=+3.5"
+
+
+def test_as_variance_uses_only_the_past_and_the_training_sessions() -> None:
+    from marketmaker.model.bridge import AS_MIN_CHANGES, trailing_variance
+
+    tapes = [session_tape(seed=3, day="20000101"), session_tape(seed=4, day="20000102")]
+    data = with_features(tapes)
+    assign_split(data, 30, 50, test_sessions=1)
+    tick_usd = TICK * 1e-4
+    variance, reference = trailing_variance(data, tick_usd)
+    (lo0, hi0), (lo1, hi1) = data.segments()
+    ok = data.valid[lo0 + 1 : hi0] & data.valid[lo0 : hi0 - 1]
+    changes = (np.diff(data.mid[lo0:hi0]) / tick_usd)[ok]
+    assert reference == pytest.approx(float(np.mean(changes**2)))  # first session only
+    # Too little history at the start of each session: the training level stands in.
+    assert variance[lo0] == reference and variance[lo1] == reference
+
+    # Moving the market after row t changes nothing known at row t or before.
+    t = lo1 + 2 * AS_MIN_CHANGES + 20
+    later = with_features(tapes)
+    assign_split(later, 30, 50, test_sessions=1)
+    later.mid[t + 1 :] += 0.37
+    variance_later, reference_later = trailing_variance(later, tick_usd)
+    assert reference_later == reference
+    assert np.array_equal(variance_later[: t + 1], variance[: t + 1])
+    assert variance_later[t + 1] != variance[t + 1]
+
+
+def test_as_policies_follow_the_formula_inside_the_action_range() -> None:
+    import math
+
+    from marketmaker.model.bridge import (
+        AS_KAPPAS,
+        AS_SKEWS,
+        as_name,
+        as_policies,
+        trailing_variance,
+    )
+
+    data = with_features([session_tape(seed=3, seconds=400)])
+    config = L3EnvConfig(episode_len=30, max_bias=0.05, max_spread=0.10)
+    assign_split(data, config.episode_len, 50, train_frac=0.8)
+    policies = as_policies(data, config)
+    assert set(policies) == {as_name(g, k) for g in AS_SKEWS for k in AS_KAPPAS}
+    tick_usd = TICK * 1e-4
+    variance, reference = trailing_variance(data, tick_usd)
+    assert reference > 0
+    env = L3MarketMakingEnv(data, config)
+    start = data.train_episode_starts[-1]
+    env.reset(start)
+    env.t = start + 10
+    skew, kappa = 2.0, 1.5
+    policy = policies[as_name(skew, kappa)]
+    gamma = skew / (reference * config.episode_len)
+    risk = skew * variance[env.t] / reference * (1 - 10 / config.episode_len)
+    width = risk + (2 / gamma) * math.log1p(gamma / kappa)
+
+    env.shares = 0
+    a1, a2, close = policy(env.obs(), env)
+    assert a1 == 0.0 and not close
+    assert a2 == pytest.approx(min(1.0, width * tick_usd / config.max_spread))
+    env.shares = 3 * config.trade_unit
+    long_a1, long_a2, _ = policy(env.obs(), env)
+    assert long_a1 == pytest.approx(min(1.0, 3 * risk * tick_usd / config.max_bias))
+    assert long_a2 == a2  # width does not depend on inventory
+    env.shares = -3 * config.trade_unit
+    assert policy(env.obs(), env)[0] == long_a1  # the environment applies the sign
+
+    # A wider-kappa policy quotes tighter; every action stays in [0, 1].
+    assert policies[as_name(skew, 4.0)](env.obs(), env)[1] <= a2
+    env.shares = 10 * config.trade_unit
+    for candidate in policies.values():
+        b, w, _ = candidate(env.obs(), env)
+        assert 0.0 <= b <= 1.0 and 0.0 <= w <= 1.0
+
+
+def test_as_grid_is_scored_and_families_are_chosen_on_validation_only(tmp_path: Path) -> None:
+    pytest.importorskip("torch")
+    pytest.importorskip("paper_replication.rl.tickfill.exp4")
+    from marketmaker.model.bridge import as_name, run_experiment, select_on_validation
+    from marketmaker.model.run import synthetic_tapes
+
+    tapes = synthetic_tapes(sessions=3, seconds=400)
+    config = L3EnvConfig(max_spread=0.04, episode_len=20)
+    summary = run_experiment(
+        tapes,
+        config,
+        tmp_path / "grid",
+        val_dates=("20000102",),
+        test_dates=("20000103",),
+        baselines_only=True,
+        as_grid=True,
+    )
+    names = set(summary["results"]["queue"])
+    assert {"AS", as_name(0.5, 0.5), as_name(8.0, 4.0)} <= names
+    chosen = summary["selected_on_validation"]
+    assert set(chosen) == {"AS grid", "Fixed", "Lean"}
+    assert chosen == select_on_validation(summary["results_val"]["queue"])
+    assert chosen["AS grid"].startswith("AS(") and chosen["Fixed"].startswith("Fixed(")
+
+    plain = run_experiment(tapes, config, tmp_path / "plain", test_sessions=1, baselines_only=True)
+    assert not any(name.startswith("AS(") for name in plain["results"]["queue"])
+    assert plain["selected_on_validation"] == {}
+    table = {"Fixed(15%)": {"pnl_mean_usd": -1.0}, "Fixed(50%)": {"pnl_mean_usd": 2.0}}
+    assert select_on_validation(table) == {"Fixed": "Fixed(50%)"}
