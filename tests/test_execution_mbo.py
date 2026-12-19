@@ -366,3 +366,26 @@ def test_cli_reads_part1_parquet_layout(tmp_path: Path, capsys: pytest.CaptureFi
 
     with pytest.raises(SystemExit):
         build_tape_cli.main(args + ["--session-id", "2025-01-02-session-09"])
+
+    # An event grid shares no decision times with the snapshots: refuse, do not pass.
+    with pytest.raises(SystemExit):
+        build_tape_cli.main(args + ["--sample-events", "50"])
+    events = tmp_path / "tapes" / "events.json.gz"
+    no_check = [a for a in args if a != "--check-snapshots"]
+    no_check[no_check.index(str(out))] = str(events)
+    capsys.readouterr()
+    assert build_tape_cli.main(no_check + ["--sample-events", "50"]) == 0
+    assert json.loads(capsys.readouterr().out)["grid_rows"] > 20
+
+    # A book that disagrees with Part 1 is an error and leaves no tape behind.
+    bad = [dict(snap) for snap in snapshots]
+    for snap in bad:
+        snap["bid_levels"] = [dict(lv, size=lv["size"] + 1) for lv in snap["bid_levels"]]
+    pq.write_table(pa.Table.from_pylist(bad), snaps_dir / "part-000.parquet")
+    refused = tmp_path / "tapes" / "refused.json.gz"
+    args[args.index(str(out))] = str(refused)
+    assert build_tape_cli.main(args) == 1
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["snapshot_check"]["mismatched"] > 5
+    assert "not written" in captured.err
+    assert not refused.exists()

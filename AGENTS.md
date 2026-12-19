@@ -15,8 +15,10 @@ reference/fallback. April 7 has clean book checks and all files processed but no
 observed end-of-session marker; do not claim verified session closure. Exact Parquet
 contracts and results are in `docs/PART1_HANDOFF.md` and `docs/PART1_VALIDATION.md`.
 
-There is no feature model, simulator, strategy, training, or empirical evaluation.
-The original design reference described a BTC/USDT market maker; preserve its separation
+Since that handoff, Part 2 (queue-aware execution, `docs/execution_model.md`,
+`docs/queue_analysis.md`) and Part 3 (model, training and evaluation,
+`docs/model_alignment.md`, `docs/results/final_tables.md`) have been implemented; the
+README summarizes the empirical results. The original design reference described a BTC/USDT market maker; preserve its separation
 of book observations from later trades used for execution, its provisional CNN/attention
 features, inventory state and two normalized quoting actions. Its exact C-PPO and model
 code are unverified. Settings remain research assumptions, not market constants.

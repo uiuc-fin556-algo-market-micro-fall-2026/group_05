@@ -14,8 +14,8 @@ What differs is execution, selected by ``fill_mode``:
   re-price cancels and re-joins at the back. Partial fills are accounted in shares.
 - ``touch``: a quote fills in full when a later displayed execution prints at or
   through it on its own side. No queue. This is the earlier crypto fill rule.
-- ``cross``: a quote fills in full when the next decision's opposite best price has
-  crossed it. No queue. This is the reference paper's rule on snapshot data.
+- ``cross``: a quote fills in full when the next decision's opposite best price is
+  strictly through it. No queue. This is the rule as the reference paper states it.
 
 Running one policy under the three rules measures how much the optimistic rules
 overstate fills. Prices are snapped to the tick grid and quotes are post-only: a bid
@@ -82,6 +82,10 @@ class L3MarketMakingEnv:
         self.shares = 0
         self.cash = 0.0
         self.prev_value = 0.0
+        # Signed shift of the quote centre in USD, set by a policy before it returns.
+        # The reference actions can only lean against inventory; this is the one way a
+        # view on direction can move the quotes. Zero unless a policy sets it.
+        self.lean_usd = 0.0
         self.stats: dict[str, float] = {}
         self._reset_stats()
 
@@ -108,6 +112,7 @@ class L3MarketMakingEnv:
         self.shares = 0
         self.cash = 0.0
         self.prev_value = 0.0
+        self.lean_usd = 0.0
         self._quotes = {BID: None, ASK: None}
         self._reset_stats()
         return self.obs()
@@ -146,8 +151,10 @@ class L3MarketMakingEnv:
                     bid_hit = bool(low == low and low <= bid)  # NaN-safe
                     ask_hit = bool(high == high and high >= ask)
                 else:
-                    bid_hit = bool(d.best_ask[nxt] <= bid)
-                    ask_hit = bool(d.best_bid[nxt] >= ask)
+                    # Strict, as the paper states it: the quote must be *through* the
+                    # opposite best price, not merely equal to it.
+                    bid_hit = bool(d.best_ask[nxt] < bid)
+                    ask_hit = bool(d.best_bid[nxt] > ask)
                 bought = bid_qty if bid_hit and bid_qty > 0 else 0
                 sold = ask_qty if ask_hit and ask_qty > 0 else 0
             for qty, price_i, sign in ((bought, bid_i, 1), (sold, ask_i, -1)):
@@ -178,7 +185,18 @@ class L3MarketMakingEnv:
                 self.cash += self.shares * float(d.mid[self.t])
                 self.shares = 0
             else:
-                self._flatten(self.t)
+                # The closing market order pays the half spread (and any taker fee).
+                # As in the authors' simulator, that trade is rewarded like any other,
+                # so holding inventory into the close is not free for the learner.
+                traded, price = self._flatten(self.t)
+                if traded:
+                    close_change = self.cash - self.prev_value
+                    close_capture = traded * (price - float(d.mid[self.t]))
+                    reward += (
+                        close_change - max(0.0, cfg.eta * close_change) + close_capture
+                    ) * cfg.reward_scale
+                    self.prev_value = self.cash
+                    info["volume"] += abs(traded) * price
         return self.obs(), float(reward), done, info
 
     # -- quoting ------------------------------------------------------------------
@@ -188,7 +206,7 @@ class L3MarketMakingEnv:
         mid = float(d.mid[t])
         delta = float(np.clip(a1, 0.0, 1.0)) * cfg.max_bias
         width = float(np.clip(a2, 0.0, 1.0)) * cfg.max_spread
-        center = mid - float(np.sign(self.shares)) * delta
+        center = mid - float(np.sign(self.shares)) * delta + self.lean_usd
         tick = cfg.tick
         scale = PRICE_SCALE * tick
         # The small epsilon keeps a price that is exactly on the grid on that tick.
@@ -214,7 +232,15 @@ class L3MarketMakingEnv:
             "kept_quotes": 0.0,
             "queue_ahead_sum": 0.0,
             "queue_ahead_count": 0.0,
+            "fill_through_shares": 0.0,
+            "fill_behind_shares": 0.0,
+            "fill_crossing_shares": 0.0,
+            "fill_hidden_shares": 0.0,
         }
+
+    def _count_sources(self, quote: Quote) -> None:
+        for name, shares in quote.last_fill.items():
+            self.stats[f"fill_{name}_shares"] += shares
 
     def _model(self, t: int) -> QueueFillModel:
         index = int(self.d.row_tape[t])
@@ -245,6 +271,7 @@ class L3MarketMakingEnv:
             # inventory cap allows.
             current.remaining = min(current.remaining, qty)
             filled = model.advance(current, row)
+            self._count_sources(current)
             self._quotes[side] = current
             return filled
         filled = 0
@@ -260,11 +287,13 @@ class L3MarketMakingEnv:
             # quote can still trade.
             stop = int(self.d.time_ns[t]) + self.cfg.latency_ns
             got = model.advance(current, row, until_ns=stop)
+            self._count_sources(current)
             filled += got
             if replacement is not None:
                 replacement.remaining = max(0, replacement.remaining - got)
         if replacement is not None and replacement.remaining > 0:
             filled += model.advance(replacement, row)
+            self._count_sources(replacement)
         self._quotes[side] = replacement
         return filled
 

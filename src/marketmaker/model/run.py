@@ -5,10 +5,11 @@
 
     python -m marketmaker.model.run --synthetic --out OUTSIDE_REPO/smoke   # no market data
 
-Tapes are ordered by session; training uses the earlier part and evaluation the later
-part. Only aggregate metrics and model weights are written, and never inside the
-repository. A synthetic run and a run without ``--checkpoint`` prove the pipeline
-works; their numbers are not research results.
+Tapes are ordered by session; training uses the earlier dates and evaluation the later
+ones (``--val-dates`` / ``--test-dates`` name whole trading dates). Only aggregate
+metrics and model weights are written, and never inside the repository. A synthetic run
+and a run without ``--checkpoint`` prove the pipeline works; their numbers are not
+research results.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from marketmaker.execution.tape import (
 )
 from marketmaker.model.bridge import run_experiment
 from marketmaker.model.env import FILL_MODES, L3EnvConfig
+from marketmaker.model.tuning import parse_settings
 
 
 def load_tapes(paths: list[Path]) -> list[DayTape]:
@@ -70,12 +72,59 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--terminal-close", choices=("touch", "mid"), default="touch")
     parser.add_argument("--maker-rebate", type=float, default=0.0)
     parser.add_argument("--taker-fee", type=float, default=0.0)
-    parser.add_argument("--test-sessions", type=int, default=0)
+    parser.add_argument(
+        "--no-crossing-adds",
+        action="store_true",
+        help="queue rule: do not fill a quote from orders that later rest at or through it",
+    )
+    parser.add_argument("--test-sessions", type=int, default=0, help="hold out the last N dates")
+    parser.add_argument("--val-dates", nargs="*", default=[], help="YYYYMMDD validation dates")
+    parser.add_argument("--test-dates", nargs="*", default=[], help="YYYYMMDD test dates")
     parser.add_argument("--train-frac", type=float, default=0.8)
     parser.add_argument("--cppo-updates", type=int, default=300)
     parser.add_argument("--ddqn-steps", type=int, default=150_000)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--baselines-only",
+        action="store_true",
+        help="train nothing and score only the rule-based policies",
+    )
+    parser.add_argument(
+        "--as-grid",
+        action="store_true",
+        help="also score the Avellaneda-Stoikov parameter grid (chosen on validation dates)",
+    )
+    parser.add_argument(
+        "--agents", type=Path, help="folder with cppo.pt and ddqn.pt to score instead of training"
+    )
+    parser.add_argument(
+        "--set",
+        nargs="*",
+        default=None,
+        metavar="NAME=VALUE",
+        help="train with marketmaker.model.tuning and these settings, e.g. gamma=0.999 "
+        "checkpoints=10 (no value: the reference settings through the same code)",
+    )
+    parser.add_argument(
+        "--agents-only", action="store_true", help="score C-PPO and D-DQN and no rule policy"
+    )
+    parser.add_argument(
+        "--fill-modes",
+        nargs="+",
+        choices=FILL_MODES,
+        default=list(FILL_MODES),
+        help="fill rules to score under (default: all three)",
+    )
+    parser.add_argument(
+        "--validation-only",
+        action="store_true",
+        help="leave the test dates unscored (runs that only compete for selection)",
+    )
     args = parser.parse_args(argv)
+    try:
+        settings = parse_settings(args.set) if args.set is not None else None
+    except ValueError as error:
+        parser.error(str(error))
 
     repo_root = Path(__file__).resolve().parents[3]
     out = args.out.expanduser().resolve()
@@ -99,6 +148,7 @@ def main(argv: list[str] | None = None) -> int:
         terminal_close=args.terminal_close,
         maker_rebate=args.maker_rebate,
         taker_fee=args.taker_fee,
+        crossing_adds=not args.no_crossing_adds,
     )
     summary = run_experiment(
         tapes,
@@ -109,7 +159,16 @@ def main(argv: list[str] | None = None) -> int:
         ddqn_steps=args.ddqn_steps,
         train_frac=args.train_frac,
         test_sessions=args.test_sessions,
+        val_dates=tuple(args.val_dates),
+        test_dates=tuple(args.test_dates),
         seed=args.seed,
+        agents_dir=args.agents,
+        baselines_only=args.baselines_only,
+        as_grid=args.as_grid,
+        settings=settings,
+        fill_modes=tuple(args.fill_modes),
+        agents_only=args.agents_only,
+        validation_only=args.validation_only,
     )
     summary["synthetic"] = bool(args.synthetic)
     (out / "metrics.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
@@ -120,9 +179,13 @@ def main(argv: list[str] | None = None) -> int:
     json.dump(
         {
             "train_episodes": summary["train_episodes"],
+            "val_episodes": summary["val_episodes"],
             "test_episodes": summary["test_episodes"],
+            "split_dates": summary["split_dates"],
             "backbone": summary["backbone"],
             "synthetic": summary["synthetic"],
+            "selected_on_validation": summary["selected_on_validation"],
+            "learning_curves": summary["learning_curves"],
             "mean_test_pnl_usd_by_fill_rule": compact,
         },
         sys.stdout,

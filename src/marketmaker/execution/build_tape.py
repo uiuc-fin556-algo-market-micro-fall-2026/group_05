@@ -98,6 +98,11 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("session must be an eight-digit YYYYMMDD value")
     if args.sample_seconds is not None and args.sample_events is not None:
         parser.error("choose --sample-seconds or --sample-events, not both")
+    if args.check_snapshots and args.sample_events is not None:
+        # Part 1 snapshots sit on a fixed time grid; an event grid shares no decision
+        # times with it, so nothing would be compared. Check a time-grid tape of the
+        # same symbol-session instead: both grids use the same replay.
+        parser.error("--check-snapshots needs a time grid; it cannot check --sample-events")
     try:
         if args.sample_events is not None:
             interval, every = None, args.sample_events
@@ -126,11 +131,19 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, TapeError, json.JSONDecodeError) as exc:
         detail = f": {exc}" if isinstance(exc, TapeError) else ""
         parser.error(f"tape build failed ({type(exc).__name__}{detail})")
-    output.parent.mkdir(parents=True, exist_ok=True)
-    tape.save(output)
     summary: dict[str, object] = {"symbol": tape.symbol, "session": tape.session, **tape.meta}
     if check is not None:
         summary["snapshot_check"] = check
+        if check["mismatched"] or check["validity_differs"] or not check["compared"]:
+            # Fail closed: a tape whose book disagrees with Part 1, or that could not be
+            # compared at all, is not written.
+            summary["written"] = False
+            json.dump(summary, sys.stdout, indent=2, sort_keys=True)
+            print()
+            print("snapshot check failed; tape not written", file=sys.stderr)
+            return 1
+    output.parent.mkdir(parents=True, exist_ok=True)
+    tape.save(output)
     if args.snapshots is not None and args.events is not None:
         summary["snapshot_check"] = check_snapshots(
             args.events, args.snapshots, args.symbol, args.session

@@ -1,22 +1,55 @@
-# FIN 556 Group 5: inventory-aware market making
+# FIN 556 Group 5: reinforcement-learning market making on order-level Nasdaq data
 
-UIUC FIN 556, Fall 2026. The research objective is to evaluate simulated market-making
-profitability for an inventory-aware reinforcement-learning agent using historical
-NASDAQ market data. This repository implements **Part 1 only**; no simulator, policy,
-training run, or empirical profitability result is claimed.
+UIUC FIN 556 (Algorithmic Market Microstructure), Fall 2026.
 
-## Team boundaries and current status
+## Acknowledgments
 
-| Part | Responsibility | Status |
+We thank **Databento** for providing the market data used in this project, and we
+especially thank **AMD** and **Supermicro** for the computing equipment that made it
+possible to process data at this scale. We also thank Professor David Lariviere for the
+course, the lab environment and the guidance on working with exchange data.
+
+## Summary
+
+A 2023 paper (Guo, Lin and Huang, *Market Making with Deep Reinforcement Learning from
+Limit Order Books*, arXiv 2305.15821) reports that reinforcement-learning (RL) agents
+beat classic market-making rules on Shenzhen stocks. Its simulator fills a quote when
+the opposite price crosses it and has no queue position. We rebuilt the Nasdaq order
+book order by order from raw packet captures, put every simulated quote at the back of
+the real price-time queue, and tested the paper's claims one by one on NVDA and INTC.
+
+**Finding.** Under an order-level queue simulation, the paper's RL market maker at best
+ties a well-calibrated Avellaneda-Stoikov formula. Every dollar either one makes comes
+from queue priority in a large-tick stock, which the paper's fill rule cannot see and
+which a 5 ms delay mostly erases.
+
+![Same strategy, same episodes, two fill assumptions](docs/results/figures/fill_assumption_both.png)
+
+The same strategy on the same episodes: only the fill assumption changes. On INTC the
+common shortcut ("filled whenever a trade prints at our price") hides a real profit; on
+NVDA's crash day it turns real losses into profits. The error has no fixed sign, so no
+single haircut corrects it. Seeing this requires order-level (Level 3) data.
+
+## Team
+
+| Member | Part | Responsibility |
 | --- | --- | --- |
-| 1. Market data | Decode NASDAQ TotalView-ITCH, reconstruct displayed order books, validate and publish local Parquet inputs | Implemented for five dates and AAPL/NVDA/TSLA with pcapmbo primary |
-| 2. Execution | Order queue position, hypothetical order lifecycle, execution and fills | Teammate implementation |
-| 3. RL and evaluation | Features, training, strategies, profitability, limitations | Teammate implementation |
+| Amaan Khan | 1. Market data | Decode Nasdaq TotalView-ITCH from packet captures, rebuild the order book order by order, validate and publish the local Parquet datasets |
+| Ching-Hao Chang | 2. Queue | Queue analysis on real sessions, fill-rule comparison, tape-building performance on the shared machine |
+| Chia-Chun (Lambert) Hsu | 3. Model and evaluation | Queue-aware execution layer, integration of the RL model, training, benchmarks, performance and limitations |
 
-Part 1 handoff data is private and stays in the approved university environment. Four
-dates have verified session coverage; April 7 has clean book-integrity checks and all
-available files processed, but no observed end-of-session marker. It remains flagged
-as incomplete session coverage. See [validation details](docs/PART1_VALIDATION.md).
+Biographical and contact information (each member completes their own entry before
+submission):
+
+- **Amaan Khan** — _bio and contact to be added by Amaan._
+- **Ching-Hao Chang** — _bio and contact to be added by Ching-Hao._
+- **Chia-Chun (Lambert) Hsu** — M.S. Financial Engineering, University of Illinois
+  Urbana-Champaign (December 2026); B.S. Computer Science, National Taiwan University
+  of Science and Technology. GitHub: `Hsu47`. _Contact to be added._
+
+Demo video: `fin556_fall2026_grp05_5_min_demo.mp4` in the course Box folder.
+
+## How the pieces fit
 
 ```mermaid
 flowchart LR
@@ -31,7 +64,40 @@ flowchart LR
     E --> V[Part 3 evaluation]
 ```
 
-## Why pcapmbo
+1. **Part 1** turns packet captures into order-level events, a trade tape and causal
+   order-book snapshots.
+2. **Part 2** replays those events into a tape per symbol and session, and answers one
+   question: if we had rested a quote at this price at this time, how many shares would
+   we have received? Our order joins the back of the real queue and fills only after
+   the displayed orders ahead of it have traded or cancelled.
+3. **Part 3** trains the paper's agents in that environment and compares them with rule
+   policies on days the agents never saw.
+
+Observations and later executions are kept on separate paths, so a policy never sees
+the future. Normalization parameters are fitted on training dates only.
+
+## Data
+
+- Source: Nasdaq TotalView-ITCH packet captures on the course lab machine, 61 trading
+  days from February to April 2025. Raw captures and every row-level file stay on that
+  machine; this repository holds code, schemas, aggregate statistics and figures only.
+- Part 1 dataset: five dates (2025-03-18, 03-19, 03-21, 04-07, 04-25) for AAPL, NVDA
+  and TSLA: 179,009,116 order-level rows, 5,744,928 trades, 86,385 snapshots
+  ([validation](docs/PART1_VALIDATION.md)).
+- Part 3 experiment: NVDA and INTC on eleven dates built with the same Part 1 command,
+  split in time order:
+
+| Use | Dates (2025) | Role |
+| --- | --- | --- |
+| Train | 03-18, 03-19, 03-21, 03-24, 03-25 | The only days the models learn from |
+| Validate | 03-27, 04-02 | Choosing model checkpoints and the formula's parameters |
+| Test | 04-10, 04-22, 04-25 | Scored once, after every choice was made |
+| Stress day | 04-07 (tariff sell-off) | Reported apart, never averaged with the others |
+
+Eleven of 61 days is a small sample. Six February and March dates failed to rebuild
+and are not included, so the dates were not chosen at random.
+
+## Part 1: market data
 
 `pcapmbo[arrow]==0.1.0` is the primary backend because it provides a streaming,
 order-level decoder and Arrow batches suited to these large captures. The integration
@@ -40,11 +106,128 @@ the public iterator. The project's Python ITCH parser/reconstructor remains a
 synthetic-tested reference/fallback; it is not used to regenerate the completed
 five-date dataset. See [source limitations and data contract](docs/PART1_HANDOFF.md).
 
-## Install and verify
+Four dates have verified session coverage; April 7 has clean book-integrity checks and
+all available files processed, but no observed end-of-session marker, and remains
+flagged as incomplete session coverage. See
+[validation details](docs/PART1_VALIDATION.md).
 
-Python 3.10+ is supported. Install the pinned market-data backend for replay and PyArrow
-dataset access; parser/library components outside the primary market-data path use the
-standard library. Ruff and pytest are development dependencies.
+## Part 2: queue and execution
+
+Details: [execution model](docs/execution_model.md) and
+[queue analysis](docs/queue_analysis.md).
+
+- Every tape is checked level by level against the Part 1 snapshots. On all 15
+  symbol-days of the Part 1 dataset, 2,341 of 2,341 decision rows matched with 0
+  mismatches.
+- Three interchangeable fill rules score the same quotes: `queue` (order-level
+  price-time priority), `touch` (filled when a trade prints at our price) and `cross`
+  (the paper's rule: filled when the opposite price crosses the quote).
+- At a 10-second decision step on AAPL, NVDA and TSLA, the queue rule fills within 2.5
+  points of the touch rule, but the fills it removes are the benign ones, so `touch`
+  overstates fill quality more than fill count. `cross` halves the fill rate and keeps
+  only the most toxic fills (minus 6 to minus 20 cents per share one minute later).
+- Joining the best price every 10 seconds loses more to adverse selection than the
+  half spread it earns. A profitable policy has to choose where and when to queue.
+
+## Part 3: model and results
+
+Full tables: [docs/results/final_tables.md](docs/results/final_tables.md). Aggregates
+behind them: `docs/results/final_INTC.json`, `docs/results/final_NVDA.json`. How the
+model follows the paper and where it departs on purpose:
+[model alignment](docs/model_alignment.md).
+
+**Setup.** The paper's attention network (Attn-LOB, 176,320 parameters) reads the last
+50 order-book states and is pre-trained to predict the next price move. Its 64 outputs,
+plus inventory and elapsed time, feed two agents from the paper: D-DQN, which picks one
+of eight quote settings, and C-PPO, which outputs a continuous quote. One decision every
+10 order-book events; 100 shares per quote; inventory cap 1,000 shares; no fees or
+rebates. The benchmark is Avellaneda-Stoikov (AS) with volatility measured from the
+same day's past data and two parameters chosen on the validation dates. Profit is in
+USD per episode (2,000 decisions on INTC, about 4 to 13 minutes).
+
+**The paper's claims on Nasdaq** (queue fills; test days 04-07 stress / 04-10 / 04-22 /
+04-25):
+
+| Claim in the paper | Verdict | Evidence |
+| --- | --- | --- |
+| The network predicts the next move | Partly | It predicts, but no better than one number, the top-of-book size imbalance: pooled test correlation 0.322 vs 0.315 on INTC, 0.284 vs 0.271 on NVDA |
+| Continuous actions (C-PPO) beat discrete (D-DQN) | Reversed | Selected C-PPO: −0.22 / −0.21 / +0.02 / −0.68 while barely trading; selected D-DQN: +6.04 / +6.53 / +5.82 / +8.23 |
+| RL beats Avellaneda-Stoikov | Tie | D-DQN minus calibrated AS on the same episodes: +1.77 ± 0.97 / −1.64 ± 1.05 / +1.21 ± 1.02 / −0.21 ± 1.82 |
+| RL beats simple rules | Partly | Beats random quoting by 8.63 to 17.47; does not beat a fixed quote one tick behind the best price on average, only on variability |
+| Agents are profitable | Partly | INTC D-DQN is positive on all four days; on NVDA both agents learn to stop quoting |
+| Robust to latency | No | With 5 ms latency D-DQN falls to +2.32 / +1.92 / +0.62 / +0.57 |
+| The `cross` fill rule is adequate | No | 0 shares filled for every INTC policy on every day at this decision frequency |
+
+**RL training needed model selection.** Trained as the reference code does, the
+validation score of one D-DQN run moved between −0.11 and +5.43 during training, and
+three seeds gave three different results (test-day means from +0.29 to +9.03). Scoring
+the agent on the validation dates during training and keeping the best checkpoint,
+across twelve candidates, gave a model that was profitable on every test day.
+
+**INTC, USD per episode, queue fills:**
+
+| Policy | 04-07 stress | 04-10 | 04-22 | 04-25 |
+| --- | --- | --- | --- | --- |
+| D-DQN, selected on validation | +6.04 ± 0.76 | +6.53 ± 0.83 | +5.82 ± 1.19 | +8.23 ± 1.41 |
+| D-DQN, reference training (3 seeds, mean) | +1.58 | +3.70 | +3.11 | +5.65 |
+| AS, calibrated | +4.27 ± 1.01 | +8.17 ± 1.30 | +4.62 ± 1.47 | +8.44 ± 2.12 |
+| Fixed quote one tick behind the best price | +5.89 ± 5.35 | +11.25 ± 3.30 | +1.41 ± 4.41 | +24.39 ± 8.74 |
+| Random quoting | −11.43 | −2.78 | −2.81 | −2.28 |
+
+**Where the profit comes from.** 91% to 97% of the selected D-DQN's fills are earned by
+waiting in the queue, and the price is 0.28 to 0.50 ticks in its favor after a fill.
+Every profitable policy on INTC ends up quoting about one tick behind the best price.
+The agent holds less inventory than calibrated AS (mean absolute inventory 0.22 to 0.30
+lots against 0.36 to 0.68).
+
+**What the fill assumption changes** (same policy, same episodes):
+
+| Case | Queue fills | Touch fills | Difference |
+| --- | --- | --- | --- |
+| INTC, selected D-DQN, four test days | +6.04 / +6.53 / +5.82 / +8.23 | −1.82 / −0.22 / +0.10 / −0.31 | −5.72 to −8.54, each more than 4 standard errors |
+| NVDA 04-07, calibrated AS | −18.69 | +11.79 | +30.48 ± 5.52 |
+| NVDA 04-07, random quoting | −15.34 | +10.76 | +26.10 ± 3.42 |
+
+**Two stocks, two answers.** INTC has a large tick relative to its price, and a quote joining the
+best price has roughly 2,000 to 9,000 shares ahead of it; being early in that queue is
+worth money. NVDA has a tick under 1 basis point and a few hundred to about 1,300 shares
+ahead; no rule
+policy is reliably profitable there, and the agents trained with the reference settings
+learn to stay out, which limits their loss on the crash day (−3.72 and −6.72 on average
+against −18.69 for calibrated AS).
+
+## Limitations
+
+- It is a tie with calibrated AS, not a win, and on average the agent does not beat the
+  simplest rule that quotes one tick back.
+- Four test days, one of them a crash day. Standard errors treat episodes as
+  independent; the real unit is the day.
+- The model was selected from twelve candidates with ten checkpoints each on two
+  validation days. The test days were scored once, for the selected model only.
+- Decision frequency, the INTC quote limits and the predictor variant were fixed while
+  looking at 04-07 and 04-25. The cleanest test days are 04-10 and 04-22.
+- A 5 ms delay removes most of the profit for both methods (weighted by episodes,
+  D-DQN keeps 28% and calibrated AS 35%). Only one latency value was tested and the
+  agent was not retrained with latency.
+- Our 100 shares do not move the market in the simulation: no impact, historical
+  cancels unchanged, no fees or rebates.
+- The book is Nasdaq only, not the consolidated market.
+- C-PPO did not learn a useful policy, and pre-training the network gave no measurable
+  benefit to the agents in an early small experiment.
+- NVDA agents were trained with the reference settings only.
+
+## Future work
+
+- Give the agent its own queue position as an input, which only Level 3 data provides.
+- Extend from eleven days to the full three months, and to more large-tick stocks.
+- Retrain with latency in the loop, and add fees, rebates and market impact.
+- Diagnose the six dates that failed to rebuild.
+
+## Reproduce
+
+Python 3.10+ is supported. Install the pinned market-data backend for replay and
+PyArrow dataset access; parser/library components outside the primary market-data path
+use the standard library. Ruff and pytest are development dependencies.
 
 ```bash
 git clone https://github.com/amaank3/fin556-group5-market-making.git
@@ -66,7 +249,7 @@ python -m pip install --no-index --find-links /APPROVED_WHEELHOUSE \
 The wheelhouse must include build requirements and compatible wheels for the VM's
 Python/platform. Do not install into shared system Python or commit the environment.
 
-## Generate the Part 1 datasets
+### Generate the Part 1 datasets
 
 The completed local run covers 2025-03-18, 03-19, 03-21, 04-07, and 04-25, with
 AAPL/NVDA/TSLA, top 10 levels, and a 10-second snapshot grid. It produced 179,009,116
@@ -93,27 +276,59 @@ modes, so interrupted partial output is not accidentally resumed or mistaken for
 complete date. Each date gets its own validation report and manifest; root manifest
 summarizes validated date outputs. `--file-limit N` is for an incomplete smoke run only.
 
-The one full replay is complete. Do not rerun it merely to exercise the code. Confirm
-each private per-date manifest before downstream use; see [aggregate validation](docs/PART1_VALIDATION.md).
+Confirm each private per-date manifest before downstream use; see
+[aggregate validation](docs/PART1_VALIDATION.md).
 
-## Teammate starting points
+### Tapes and queue analysis (Part 2)
 
-- **Part 2:** Start with [`docs/PART1_HANDOFF.md`](docs/PART1_HANDOFF.md), the
-  `mbo_events` schema, and its runnable batch-stream example. Replay events from the
-  verified start to seed order queue state. Apply each resting-order `C` exactly once;
-  `T`/`F` are informational, and the separate trade tape is for later execution
-  matching only. Do not implement from L2 snapshots alone if exact queue priority is
-  required.
-- **Part 3:** Use the same handoff's snapshot schema/loading example. The provisional
-  design (10 levels, 10-second decisions, 50-snapshot history, CNN/self-attention,
-  192 embedding, inventory input, two normalized quote actions, 30 steps) is a set of
-  research assumptions, not exchange facts. Chronological train/validation/test dates
-  are recommended there, not finalized by the team.
+```bash
+python -m marketmaker.execution.build_tape --mbo-root "$PRIVATE_OUTPUT_DIR" \
+    --symbol SYMBOL --session YYYYMMDD --check-snapshots --output TAPES/SYMBOL_YYYYMMDD.json.gz
+python -m marketmaker.execution.queue_analysis --tapes TAPES --output stats.json
+python scripts/plot_queue_analysis.py --stats stats.json --out FIGURES
+```
 
-No windows or episodes should cross dates, split boundaries, sessions, or invalid
-intervals. Fit normalization on training dates only. Keep future trade information out
-of policy observations. April 7 lacks verified session-end coverage and has no proven
-actual policy-availability clock; respect both limitations.
+### Final experiment (Part 3)
+
+Training needs NumPy, PyTorch and the `paper_replication` package (the reference
+implementation of the paper's agents from the team member's earlier replication
+project) on `PYTHONPATH`. Tests that need them skip when they are missing. Outputs go
+to a folder outside the repository; the header of each script lists its variables.
+
+```bash
+export DATA=/path/to/part1/dataset RUNS=/path/to/private/runs
+export PYTHONPATH=src:/path/to/paper_replication/src
+SYMBOL=INTC scripts/run_event_experiment.sh tapes      # event tapes, checked against snapshots
+SYMBOL=INTC scripts/run_event_experiment.sh pretrain   # Attn-LOB on the training dates
+scripts/run_final_report.sh INTC baselines             # rule policies and the AS grid
+scripts/run_final_report.sh INTC seeds                 # C-PPO and D-DQN, three seeds
+scripts/run_final_report.sh INTC tune                  # candidates, validation dates only
+python scripts/select_tuned.py "$RUNS" INTC            # pick one agent of each kind
+scripts/run_final_report.sh INTC tuned                 # score the picked agents on test
+python scripts/summarize_final.py "$RUNS" INTC --out docs/results/final_INTC.json
+python scripts/final_tables.py docs/results/final_INTC.json docs/results/final_NVDA.json \
+    > docs/results/final_tables.md
+```
+
+`ladder`, `latency` and `zeta` are further steps of `run_final_report.sh` (training
+budget, 5 ms latency, smaller inventory penalty). Only the aggregate JSON summaries, the
+tables and the figures are committed.
+
+## Use of AI tools
+
+- **Part 3 (model and evaluation).** Claude Code (Anthropic's coding agent) was used
+  throughout: writing and testing the execution-integration and model code under the
+  student's direction, operating the experiments on the course machine through the
+  remote desktop, building the aggregate tables and figures, and drafting this README.
+  It was also asked to play critical reviewers (an auditor and a course professor) to
+  challenge the results; several corrections in the Limitations section came from
+  those reviews. Hypotheses, experiment design choices and conclusions were decided
+  and checked by the student. Only file names, sizes and aggregate statistics were
+  shown to the tool; packet contents and row-level records were not.
+- **Parts 1 and 2.** _To be completed by their owners._
+
+Contributor and data-handling rules for people and AI agents are in
+[AGENTS.md](AGENTS.md).
 
 ## Data use and access
 
@@ -126,10 +341,17 @@ data-sharing approval before sharing generated files. See the handoff for the ex
 request. If teammates cannot obtain authorized shared access, they can independently
 generate the same dates using the command above and their own approved data access.
 
+No windows or episodes cross dates, split boundaries, sessions, or invalid intervals.
+April 7 lacks verified session-end coverage; respect that limitation.
+
 ## Project references
 
 - [Part 1 data contract and Part 2/3 instructions](docs/PART1_HANDOFF.md)
 - [Measured five-date validation](docs/PART1_VALIDATION.md)
+- [Execution model](docs/execution_model.md)
+- [Queue analysis](docs/queue_analysis.md)
+- [Model alignment with the paper](docs/model_alignment.md)
+- [Final tables](docs/results/final_tables.md)
 - [Architecture](docs/architecture.md)
 - [Data sources and fallback parser](docs/data_sources.md)
 - [Implementation status and scope](docs/implementation_status.md)
