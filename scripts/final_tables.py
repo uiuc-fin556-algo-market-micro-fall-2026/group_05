@@ -214,6 +214,101 @@ def section_main(runs: dict, out: list[str]) -> None:
         out.append(table(["difference"] + [short(d) for d in dates], rows))
 
 
+SETTING_NOTES = {
+    "r": "reference settings",
+    "g": "discount 0.999",
+    "x": "longer exploration and replay (D-DQN), smaller clipped steps (C-PPO)",
+    "xg": "both of the above",
+    "xs": "as `x`, rewards ten times smaller",
+}
+
+
+def section_tuning(summary: dict, out: list[str]) -> None:
+    tuning = summary.get("tuning") or {}
+    if not tuning:
+        return
+    runs = summary["runs"]
+    chosen = (summary.get("tuning_selection") or {}).get("chosen", {})
+    out.append("### Model selection on the validation dates\n")
+    out.append(
+        "Each candidate is one training run scored ten times during training on the "
+        "validation dates only (mean PnL per episode, queue fills, greedy policy). `best` is "
+        "the highest of those scores and the step it was reached at; `last` is the score of "
+        "the final weights, which is what a run without selection would have kept. The "
+        "candidate marked **chosen** has the highest `best` for that agent; only its weights "
+        "were then scored on the test dates.\n"
+    )
+    rows = []
+    for name in sorted(tuning):
+        cand = tuning[name]
+        setting = name.rsplit("_s", 1)[0]
+        line = [f"`{name}`", SETTING_NOTES.get(setting, setting)]
+        for agent in AGENTS:
+            curve = cand.get("learning_curves", {}).get(agent, [])
+            if not curve:
+                line.append("")
+                continue
+            best = max(curve, key=lambda p: p["validation_pnl_usd"])
+            mark = " **chosen**" if chosen.get(agent) == name else ""
+            line.append(
+                f"best {best['validation_pnl_usd']:+.2f} at {best['step']:,.0f}; "
+                f"last {curve[-1]['validation_pnl_usd']:+.2f}{mark}"
+            )
+        rows.append(line)
+    out.append(table(["candidate", "setting"] + list(AGENTS), rows))
+    for agent in AGENTS:
+        name = chosen.get(agent)
+        curve = tuning.get(name, {}).get("learning_curves", {}).get(agent, []) if name else []
+        if curve:
+            points = ", ".join(f"{p['validation_pnl_usd']:+.2f}" for p in curve)
+            out.append(
+                f"Learning curve of the chosen {agent} (`{name}`), validation PnL: {points}.\n"
+            )
+    tuned = runs.get("_tuned")
+    if tuned is None:
+        return
+    seeds = seeds_of(runs)
+    for split in ("test", "val"):
+        dates = dates_of(tuned, split)
+        if not dates:
+            continue
+        out.append(
+            f"### Tuned agents against the reference training, {split} dates (queue fills)\n"
+        )
+        rows = []
+        for agent in AGENTS:
+            line = [f"{agent}, tuned"]
+            for date in dates:
+                row = cell(tuned, split, "queue", agent, date)
+                line.append(
+                    f"{pm(row['pnl_mean_usd'], row['pnl_standard_error_usd'])}"
+                    f"<br>{row['passive_shares_per_episode']:.0f} sh"
+                    if row
+                    else ""
+                )
+            rows.append(line)
+            if seeds:
+                pairs = [agent_cells(runs, seeds, split, agent, d) for d in dates]
+                rows.append(
+                    [f"{agent}, reference ({len(seeds)} seeds)"]
+                    + [f"{p}<br>{s} sh" for p, s in pairs]
+                )
+        out.append(table(["policy"] + [short(d) for d in dates], rows))
+    versus = tuned.get("versus_rules", {}).get("test", {})
+    if versus:
+        out.append("### Tuned agents minus rule policies, same episodes, test dates\n")
+        dates = dates_of(tuned, "test")
+        rows = []
+        for agent in AGENTS:
+            for rule, by_date in versus.get(agent, {}).items():
+                line = [f"{agent} tuned minus `{rule}`"]
+                for date in dates:
+                    d = by_date.get(date)
+                    line.append(pm(d["mean_usd"], d["standard_error_usd"]) if d else "")
+                rows.append(line)
+        out.append(table(["difference"] + [short(d) for d in dates], rows))
+
+
 def section_agents(runs: dict, out: list[str]) -> None:
     variants = [v for v in runs if v != "_base" and "base" not in v]
     if not variants:
@@ -222,8 +317,8 @@ def section_agents(runs: dict, out: list[str]) -> None:
     out.append(
         "Per date: PnL per episode +- s.e.; shares per episode; mean quote distance from the "
         "mid in ticks. `b0` is the untrained agent, `b50`/`b200` half and double the training "
-        "budget, `lat5` the seed-0 agents with 5 ms latency, `z001` a ten times smaller "
-        "inventory penalty.\n"
+        "budget, `lat5` the same agents with 5 ms latency, `z001` a ten times smaller "
+        "inventory penalty, `tuned` the agents chosen on the validation dates.\n"
     )
     dates = dates_of(runs[variants[0]], "test")
     rows = []
@@ -331,7 +426,7 @@ def section_fill_rules(runs: dict, out: list[str]) -> None:
 
 
 def section_latency(runs: dict, out: list[str]) -> None:
-    pairs = [("_base", "_base_lat5"), ("_s0", "_s0_lat5")]
+    pairs = [("_base", "_base_lat5"), ("_s0", "_s0_lat5"), ("_tuned", "_tuned_lat5")]
     if not any(a in runs and b in runs for a, b in pairs):
         return
     out.append("### Zero latency against 5 ms (test dates, queue fills)\n")
@@ -346,8 +441,9 @@ def section_latency(runs: dict, out: list[str]) -> None:
         )
         dates = dates_of(runs[fast], "test")
         for name in names:
+            shown = f"`{name}`" + (" tuned" if fast == "_tuned" else "")
             for label, run in (("0 ms", runs[fast]), ("5 ms", runs[slow])):
-                line = [f"`{name}`" if label == "0 ms" else "", label]
+                line = [shown if label == "0 ms" else "", label]
                 for date in dates:
                     row = cell(run, "test", "queue", name, date)
                     line.append(
@@ -372,6 +468,7 @@ def main(argv: list[str] | None = None) -> int:
         section_setup(summary["symbol"], runs, out)
         section_predictor(summary, out)
         section_main(runs, out)
+        section_tuning(summary, out)
         section_agents(runs, out)
         section_fill_rules(runs, out)
         section_latency(runs, out)

@@ -17,6 +17,10 @@ Paired differences (same episodes, so what the market did cancels):
   under ``queue`` -- what the optimistic fill rules add on paper;
 - ``versus_rules``: C-PPO and D-DQN of each run minus rule policies of the baselines
   run (the members chosen on the validation dates, plus a few fixed references).
+
+Runs named ``_tune_*`` are candidates for model selection (they score validation dates
+only); they go to ``tuning`` with their settings, learning curves and validation rows,
+next to the ``selection.json`` written by ``select_tuned.py``.
 """
 
 from __future__ import annotations
@@ -117,6 +121,30 @@ def summarize_run(report: dict) -> dict:
     return out
 
 
+def summarize_candidate(report: dict) -> dict:
+    """One model-selection run: what was tried and how it did on the validation dates."""
+    config = report.get("config", {})
+    queue = report.get("diagnostics", {}).get("val", {}).get("queue", {})
+    keep = ("pnl_mean_usd", "pnl_standard_error_usd", "passive_shares_per_episode", "episodes")
+    return {
+        "seed": report.get("seed"),
+        "cppo_updates": report.get("cppo_updates"),
+        "ddqn_steps": report.get("ddqn_steps"),
+        "train_settings": report.get("train_settings"),
+        "zeta": config.get("zeta"),
+        "reward_scale": config.get("reward_scale"),
+        "learning_curves": report.get("learning_curves", {}),
+        "validation_pooled_pnl_usd": {
+            agent: row.get("pnl_mean_usd")
+            for agent, row in report.get("results_val", {}).get("queue", {}).items()
+        },
+        "validation": {
+            agent: {date: {k: row[k] for k in keep if k in row} for date, row in by_date.items()}
+            for agent, by_date in queue.items()
+        },
+    }
+
+
 def versus_rules(report: dict, base: dict) -> dict:
     chosen = list(base.get("selected_on_validation", {}).values())
     names = [name for name in dict.fromkeys([*chosen, *REFERENCES])]
@@ -164,8 +192,12 @@ def main(argv: list[str] | None = None) -> int:
         "symbol": args.symbol,
         "runs": {},
         "pretrain": {},
+        "tuning": {},
     }
     for variant, report in reports.items():
+        if variant.startswith("_tune_"):
+            summary["tuning"][variant[6:]] = summarize_candidate(report)  # type: ignore[index]
+            continue
         run = summarize_run(report)
         if base is not None and variant != "_base" and "base" not in variant:
             run["versus_rules"] = versus_rules(report, base)
@@ -175,6 +207,9 @@ def main(argv: list[str] | None = None) -> int:
     ):
         report = json.loads(path.read_text(encoding="utf-8"))
         summary["pretrain"] = {key: report[key] for key in PRETRAIN_KEYS if key in report}
+
+    for path in sorted(args.runs.glob(f"rl_{args.symbol}_ev*{marker}_tunedsrc/selection.json")):
+        summary["tuning_selection"] = json.loads(path.read_text(encoding="utf-8"))
 
     if args.signal:
         # Per-session strength of the raw book signals (aggregates; no fitted quantity).
