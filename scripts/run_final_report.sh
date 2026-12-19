@@ -18,6 +18,11 @@
 #              0 is the untrained agent), as the convergence evidence
 #   latency    the seed-0 agents and the rule policies scored again with 5 ms latency
 #   zeta       seed 0 with a ten times smaller inventory penalty
+#   tune       candidates for model selection: each setting in $TUNE (default: all of
+#              them) for each seed in $TUNE_SEEDS (default "0 1"), trained with ten
+#              checkpoints scored on the validation dates; the test dates are not scored
+#   tuned      the agents picked by scripts/select_tuned.py, scored on every date and
+#              fill rule, with zero and with 5 ms latency
 set -euo pipefail
 
 SYMBOL=${1:?usage: run_final_report.sh SYMBOL STEP}
@@ -85,6 +90,35 @@ case "$STEP" in
         ;;
     zeta)
         launch _s0_z001 "$UPDATES" "$DDQN" "--seed 0 --zeta 0.001" train
+        ;;
+    tune)
+        # r: the reference settings, so the only change is which checkpoint is kept.
+        # g: discount 0.999 (an episode is thousands of decisions; 0.99 looks 100 ahead).
+        # x: D-DQN explores for half of training, replays half of it and syncs the target
+        #    every 5,000 steps; C-PPO takes smaller, clipped gradient steps.
+        # xg: both. xs: x with rewards ten times smaller (same objective, smaller targets).
+        half=$((DDQN / 2))
+        x="ddqn_eps_steps=$half ddqn_replay=$half ddqn_sync=5000 cppo_lr=1e-4 cppo_clip=0.5"
+        for id in ${TUNE:-r g x xg xs}; do
+            case "$id" in
+                r) set_args="" extra="" ;;
+                g) set_args="gamma=0.999" extra="" ;;
+                x) set_args="$x" extra="" ;;
+                xg) set_args="$x gamma=0.999" extra="" ;;
+                xs) set_args="$x" extra="--reward-scale 0.1 --zeta 0.001" ;;
+                *) echo "unknown setting: $id" >&2; exit 2 ;;
+            esac
+            for seed in ${TUNE_SEEDS:-0 1}; do
+                launch "_tune_${id}_s$seed" "$UPDATES" "$DDQN" \
+                    "--seed $seed $extra --agents-only --validation-only --set checkpoints=10 $set_args" \
+                    train
+            done
+        done
+        ;;
+    tuned)
+        TUNED_DIR="$RUNS/rl_${TAG}_queue${NAME}_tunedsrc"
+        launch _tuned 0 0 "--agents $TUNED_DIR --agents-only" train
+        launch _tuned_lat5 0 0 "--agents $TUNED_DIR --agents-only --latency-us 5000" train
         ;;
     *)
         echo "unknown step: $STEP" >&2

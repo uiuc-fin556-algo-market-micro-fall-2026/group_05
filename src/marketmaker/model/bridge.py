@@ -25,6 +25,7 @@ import numpy as np
 from marketmaker.execution.tape import DayTape
 from marketmaker.model.dataset import PRICE_SCALE, L3ModelData, assign_split, build_model_data
 from marketmaker.model.env import FILL_MODES, L3EnvConfig, L3MarketMakingEnv
+from marketmaker.model.tuning import Curve, TrainSettings
 
 WINDOW = 50
 CHECKPOINT_FORMAT_NAME = "marketmaker-attn-lob-v1"  # mirrors attn_lob.CHECKPOINT_FORMAT
@@ -342,6 +343,9 @@ def run_experiment(
     agents_dir: Path | None = None,
     baselines_only: bool = False,
     as_grid: bool = False,
+    settings: TrainSettings | None = None,
+    agents_only: bool = False,
+    validation_only: bool = False,
 ) -> dict[str, object]:
     """Train once, then evaluate every policy under each fill rule on the test episodes.
 
@@ -350,6 +354,11 @@ def run_experiment(
     With ``baselines_only`` nothing is trained and only the rule-based policies are
     scored (the two agent rows are left out), for questions about the simulator alone.
     With ``as_grid`` the Avellaneda-Stoikov grid of :func:`as_policies` is scored too.
+    With ``settings`` the agents are trained by :mod:`marketmaker.model.tuning` (the same
+    loops with those settings) and, if it asks for checkpoints, the weights kept are the
+    ones with the best mean PnL on the validation episodes under the training fill rule.
+    ``agents_only`` scores the two agents and no rule policy. ``validation_only`` leaves
+    the test dates unscored: runs that only compete for selection never see them.
 
     Agents are trained under ``train_mode`` (default: ``config.fill_mode``) and the
     same trained agents and baselines are scored under every rule in ``fill_modes``,
@@ -370,12 +379,35 @@ def run_experiment(
     )
     if not data.train_episode_starts or not data.test_episode_starts:
         raise ValueError("not enough valid rows for both training and test episodes")
+    if validation_only and not data.val_episode_starts:
+        raise ValueError("validation_only needs validation dates")
     train_config = replace(config, fill_mode=train_mode or config.fill_mode)
+    curves: dict[str, Curve] = {}
     with exp4_bound(data, train_config) as exp4:
+
+        def validate(policy: Any) -> float:
+            # The reference evaluator reads ``test_episode_starts``; lend it validation.
+            test_starts = data.test_episode_starts
+            data.test_episode_starts = data.val_episode_starts
+            try:
+                return float(exp4.evaluate_policy(data, policy)["pnl_mean_usd"])
+            finally:
+                data.test_episode_starts = test_starts
+
         if baselines_only:
             assert data.features is not None
             cppo = exp4.BetaActorCritic(data.features.shape[1] + 2)
             ddqn = exp4.DuelingQNet(data.features.shape[1] + 2)
+        elif agents_dir is None and settings is not None:
+            from marketmaker.model import tuning
+
+            scorer = validate if data.val_episode_starts else None
+            cppo, curves["C-PPO"] = tuning.train_cppo(
+                exp4, data, seed=seed, updates=cppo_updates, settings=settings, validate=scorer
+            )
+            ddqn, curves["D-DQN"] = tuning.train_ddqn(
+                exp4, data, seed=seed, total_steps=ddqn_steps, settings=settings, validate=scorer
+            )
         elif agents_dir is None:
             cppo = exp4.train_cppo(data, seed=seed, updates=cppo_updates)
             ddqn = exp4.train_ddqn(data, seed=seed, total_steps=ddqn_steps)
@@ -393,6 +425,8 @@ def run_experiment(
 
     def all_policies(exp4: Any) -> dict[str, Any]:
         policies = exp4.make_policies(data, cppo, ddqn)
+        if agents_only:
+            return {name: policies[name] for name in ("C-PPO", "D-DQN")}
         policies.update(lean_policies(data, config))
         if as_grid:
             policies.update(as_policies(data, config))
@@ -410,7 +444,7 @@ def run_experiment(
                 }
         return table
 
-    results = score()
+    results = {} if validation_only else score()
     results_val: dict[str, dict[str, dict[str, float]]] = {}
     if data.val_episode_starts:
         # The reference evaluator reads ``test_episode_starts``; lend it the validation
@@ -425,7 +459,7 @@ def run_experiment(
 
     diagnostics: dict[str, dict[str, dict[str, object]]] = {}
     for split, starts in (("val", data.val_episode_starts), ("test", data.test_episode_starts)):
-        if not starts:
+        if not starts or (validation_only and split == "test"):
             continue
         diagnostics[split] = {}
         for mode in fill_modes:
@@ -466,6 +500,11 @@ def run_experiment(
         # Chosen on validation dates under the training fill rule; never on test dates.
         "selected_on_validation": select_on_validation(results_val.get(train_config.fill_mode, {})),
         "diagnostics": diagnostics,
+        "train_settings": asdict(settings) if settings is not None else None,
+        # Mean validation PnL of the greedy policy during training; "selected" marks
+        # the checkpoint whose weights were kept.
+        "learning_curves": curves,
+        "scored": "validation dates only" if validation_only else "validation and test dates",
         "agents": "none (baselines only)"
         if baselines_only
         else "trained in this run"

@@ -29,6 +29,7 @@ from marketmaker.execution.tape import (
 )
 from marketmaker.model.bridge import run_experiment
 from marketmaker.model.env import FILL_MODES, L3EnvConfig
+from marketmaker.model.tuning import parse_settings
 
 
 def load_tapes(paths: list[Path]) -> list[DayTape]:
@@ -96,7 +97,27 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--agents", type=Path, help="folder with cppo.pt and ddqn.pt to score instead of training"
     )
+    parser.add_argument(
+        "--set",
+        nargs="*",
+        default=None,
+        metavar="NAME=VALUE",
+        help="train with marketmaker.model.tuning and these settings, e.g. gamma=0.999 "
+        "checkpoints=10 (no value: the reference settings through the same code)",
+    )
+    parser.add_argument(
+        "--agents-only", action="store_true", help="score C-PPO and D-DQN and no rule policy"
+    )
+    parser.add_argument(
+        "--validation-only",
+        action="store_true",
+        help="leave the test dates unscored (runs that only compete for selection)",
+    )
     args = parser.parse_args(argv)
+    try:
+        settings = parse_settings(args.set) if args.set is not None else None
+    except ValueError as error:
+        parser.error(str(error))
 
     repo_root = Path(__file__).resolve().parents[3]
     out = args.out.expanduser().resolve()
@@ -137,6 +158,9 @@ def main(argv: list[str] | None = None) -> int:
         agents_dir=args.agents,
         baselines_only=args.baselines_only,
         as_grid=args.as_grid,
+        settings=settings,
+        agents_only=args.agents_only,
+        validation_only=args.validation_only,
     )
     summary["synthetic"] = bool(args.synthetic)
     (out / "metrics.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
@@ -153,6 +177,7 @@ def main(argv: list[str] | None = None) -> int:
             "backbone": summary["backbone"],
             "synthetic": summary["synthetic"],
             "selected_on_validation": summary["selected_on_validation"],
+            "learning_curves": summary["learning_curves"],
             "mean_test_pnl_usd_by_fill_rule": compact,
         },
         sys.stdout,

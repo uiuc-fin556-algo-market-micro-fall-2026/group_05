@@ -732,3 +732,112 @@ def test_as_grid_is_scored_and_families_are_chosen_on_validation_only(tmp_path: 
     assert plain["selected_on_validation"] == {}
     table = {"Fixed(15%)": {"pnl_mean_usd": -1.0}, "Fixed(50%)": {"pnl_mean_usd": 2.0}}
     assert select_on_validation(table) == {"Fixed": "Fixed(50%)"}
+
+
+def test_tuned_trainers_reproduce_the_reference_weights_at_default_settings() -> None:
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("paper_replication.rl.tickfill.exp4")
+    from marketmaker.model import tuning
+    from marketmaker.model.bridge import exp4_bound
+    from marketmaker.model.run import synthetic_tapes
+
+    tapes = synthetic_tapes(sessions=2, seconds=400)
+    config = L3EnvConfig(max_spread=0.04, episode_len=20)
+    data = with_features(tapes)
+    assign_split(data, config.episode_len, 50, test_sessions=1)
+    scored: list[int] = []
+
+    def validate(policy) -> float:  # type: ignore[no-untyped-def]
+        scored.append(len(scored))
+        return float(-abs(len(scored) - 2))  # best at the second checkpoint
+
+    with exp4_bound(data, config) as exp4:
+        ref_cppo = exp4.train_cppo(data, seed=3, updates=2)
+        ref_ddqn = exp4.train_ddqn(data, seed=3, total_steps=1300)
+        cppo, curve = tuning.train_cppo(exp4, data, seed=3, updates=2)
+        ddqn, _ = tuning.train_ddqn(exp4, data, seed=3, total_steps=1300)
+        # Asking for checkpoints must not change what is trained: the weights kept are
+        # the ones of the best-scoring checkpoint, here the second of four.
+        picked = tuning.TrainSettings(checkpoints=4)
+        early, early_curve = tuning.train_ddqn(
+            exp4, data, seed=3, total_steps=1300, settings=picked, validate=validate
+        )
+        half, _ = tuning.train_ddqn(exp4, data, seed=3, total_steps=650)
+        other, _ = tuning.train_ddqn(
+            exp4, data, seed=3, total_steps=1300, settings=tuning.TrainSettings(gamma=0.9)
+        )
+    assert curve == []
+    for mine, reference in ((cppo, ref_cppo), (ddqn, ref_ddqn), (early, half)):
+        for name, weight in reference.state_dict().items():
+            assert torch.equal(mine.state_dict()[name], weight), name
+    assert [p["step"] for p in early_curve] == [325.0, 650.0, 975.0, 1300.0]
+    assert [p["selected"] for p in early_curve] == [0.0, 1.0, 0.0, 0.0]
+    assert any(not torch.equal(other.state_dict()[n], w) for n, w in ref_ddqn.state_dict().items())
+
+
+def test_training_settings_are_parsed_and_checked() -> None:
+    from marketmaker.model.tuning import TrainSettings, checkpoint_marks, parse_settings
+
+    assert parse_settings([]) == TrainSettings()
+    parsed = parse_settings(["gamma=0.999", "ddqn_replay=5e5", "checkpoints=10"])
+    assert parsed.gamma == 0.999 and parsed.ddqn_replay == 500_000 and parsed.checkpoints == 10
+    assert isinstance(parsed.ddqn_replay, int)
+    with pytest.raises(ValueError):
+        parse_settings(["learning_rate=1"])
+    with pytest.raises(ValueError):
+        parse_settings(["gamma=1.5"])
+    assert checkpoint_marks(100, 10) == [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
+    assert checkpoint_marks(3, 10) == [1, 2, 3]
+    assert checkpoint_marks(0, 10) == [] and checkpoint_marks(100, 0) == []
+
+
+def test_selection_runs_keep_the_best_validation_weights_and_never_score_test(
+    tmp_path: Path,
+) -> None:
+    pytest.importorskip("torch")
+    pytest.importorskip("paper_replication.rl.tickfill.exp4")
+    from marketmaker.model.bridge import run_experiment
+    from marketmaker.model.run import synthetic_tapes
+    from marketmaker.model.tuning import TrainSettings
+
+    tapes = synthetic_tapes(sessions=3, seconds=400)
+    config = L3EnvConfig(max_spread=0.04, episode_len=20)
+    summary = run_experiment(
+        tapes,
+        config,
+        tmp_path / "tune",
+        cppo_updates=2,
+        ddqn_steps=1200,
+        val_dates=("20000102",),
+        test_dates=("20000103",),
+        settings=TrainSettings(checkpoints=2, cppo_clip=0.5),
+        agents_only=True,
+        validation_only=True,
+    )
+    assert summary["results"] == {} and "test" not in summary["diagnostics"]
+    assert summary["scored"] == "validation dates only"
+    assert summary["train_settings"]["cppo_clip"] == 0.5
+    for agent, steps in (("C-PPO", [1.0, 2.0]), ("D-DQN", [600.0, 1200.0])):
+        curve = summary["learning_curves"][agent]
+        assert [p["step"] for p in curve] == steps
+        assert sum(p["selected"] for p in curve) == 1.0
+        best = max(p["validation_pnl_usd"] for p in curve)
+        # The kept weights are the best checkpoint: scoring them again gives its score.
+        assert summary["results_val"]["queue"][agent]["pnl_mean_usd"] == pytest.approx(best)
+        assert set(summary["results_val"]["queue"]) == {"C-PPO", "D-DQN"}
+    final = run_experiment(
+        tapes,
+        config,
+        tmp_path / "final",
+        val_dates=("20000102",),
+        test_dates=("20000103",),
+        agents_dir=tmp_path / "tune",
+        agents_only=True,
+    )
+    assert set(final["results"]["queue"]) == {"C-PPO", "D-DQN"}
+    assert final["results_val"]["queue"] == summary["results_val"]["queue"]
+    with pytest.raises(ValueError):
+        run_experiment(
+            tapes, config, tmp_path / "bad", test_sessions=1, validation_only=True,
+            baselines_only=True,
+        )  # fmt: skip
