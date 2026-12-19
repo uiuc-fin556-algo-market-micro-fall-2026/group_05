@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Collect the final-report runs of one symbol into one file of aggregate statistics.
 
-    python scripts/summarize_final.py RUNS SYMBOL --out docs/results/final_SYMBOL.json
+    python scripts/summarize_final.py RUNS SYMBOL --out docs/results/final_SYMBOL.json \\
+        [--signal SIGNAL_CHECK.json]
 
 Reads every ``rl_<SYMBOL>_ev*_queue<NAME>*/metrics.json`` and the matching
 ``pretrain_*<NAME>/pretrain_metrics.json`` under ``RUNS`` and writes, per run, policy,
@@ -45,7 +46,16 @@ META_KEYS = (
     "agents",
     "selected_on_validation",
 )
-PRETRAIN_KEYS = ("by_date", "linear_baselines", "history", "epochs_run", "best_epoch", "horizon")
+PRETRAIN_KEYS = (
+    "by_date",
+    "linear_baselines",
+    "history",
+    "epochs_run",
+    "horizon",
+    "train",
+    "val",
+    "test",
+)
 
 
 def rounded(value: object) -> object:
@@ -134,6 +144,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("runs", type=Path, help="output root of the experiment scripts")
     parser.add_argument("symbol")
     parser.add_argument("--name", default="_f", help="NAME suffix the runs were made with")
+    parser.add_argument(
+        "--signal", type=Path, help="JSON written by marketmaker.model.signal_check --out"
+    )
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
 
@@ -163,6 +176,9 @@ def main(argv: list[str] | None = None) -> int:
         report = json.loads(path.read_text(encoding="utf-8"))
         summary["pretrain"] = {key: report[key] for key in PRETRAIN_KEYS if key in report}
 
+    if args.signal:
+        # Per-session strength of the raw book signals (aggregates; no fitted quantity).
+        summary["signal_check"] = json.loads(args.signal.read_text(encoding="utf-8"))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(rounded(summary), sort_keys=True, separators=(",", ":"))
     args.out.write_text(text + "\n", encoding="utf-8")
