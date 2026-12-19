@@ -1,8 +1,8 @@
 # Execution model and model integration
 
-Status 2026-12-10: implemented and tested on invented order flow only, including the
-adapter for the Part 1 Parquet dataset. No real session has been run through this layer
-yet, so nothing here is an empirical finding.
+Status 2026-12-19: implemented, tested on invented order flow, and since used on real
+sessions (see `queue_analysis.md` and `results/final_tables.md`). This document
+describes the mechanism; nothing in it is an empirical finding.
 
 This layer answers one question: if our agent had rested a quote at a given price at a
 given time, how many shares would it have received? It replaces the earlier assumption
