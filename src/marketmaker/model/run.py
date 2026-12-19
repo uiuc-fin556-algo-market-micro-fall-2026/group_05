@@ -109,6 +109,13 @@ def main(argv: list[str] | None = None) -> int:
         "--agents-only", action="store_true", help="score C-PPO and D-DQN and no rule policy"
     )
     parser.add_argument(
+        "--fill-modes",
+        nargs="+",
+        choices=FILL_MODES,
+        default=list(FILL_MODES),
+        help="fill rules to score under (default: all three)",
+    )
+    parser.add_argument(
         "--validation-only",
         action="store_true",
         help="leave the test dates unscored (runs that only compete for selection)",
@@ -159,6 +166,7 @@ def main(argv: list[str] | None = None) -> int:
         baselines_only=args.baselines_only,
         as_grid=args.as_grid,
         settings=settings,
+        fill_modes=tuple(args.fill_modes),
         agents_only=args.agents_only,
         validation_only=args.validation_only,
     )

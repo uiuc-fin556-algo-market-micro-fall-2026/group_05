@@ -21,8 +21,9 @@
 #   tune       candidates for model selection: each setting in $TUNE (default: all of
 #              them) for each seed in $TUNE_SEEDS (default "0 1"), trained with ten
 #              checkpoints scored on the validation dates; the test dates are not scored
-#   tuned      the agents picked by scripts/select_tuned.py, scored on every date and
-#              fill rule, with zero and with 5 ms latency
+#   tuned      the agents picked by scripts/select_tuned.py, scored on every date under
+#              queue fills with zero and with 5 ms latency (two quick runs), and under
+#              all three fill rules (a slower third run)
 set -euo pipefail
 
 SYMBOL=${1:?usage: run_final_report.sh SYMBOL STEP}
@@ -123,8 +124,10 @@ case "$STEP" in
         ;;
     tuned)
         TUNED_DIR="$RUNS/rl_${TAG}_queue${NAME}_tunedsrc"
-        launch _tuned 0 0 "--agents $TUNED_DIR --agents-only" train
-        launch _tuned_lat5 0 0 "--agents $TUNED_DIR --agents-only --latency-us 5000" train
+        launch _tuned 0 0 "--agents $TUNED_DIR --agents-only --fill-modes queue" train
+        launch _tuned_lat5 0 0 \
+            "--agents $TUNED_DIR --agents-only --fill-modes queue --latency-us 5000" train
+        launch _tuned_modes 0 0 "--agents $TUNED_DIR --agents-only" train
         ;;
     *)
         echo "unknown step: $STEP" >&2
