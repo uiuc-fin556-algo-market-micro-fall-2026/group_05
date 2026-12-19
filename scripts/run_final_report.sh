@@ -97,6 +97,9 @@ case "$STEP" in
         # x: D-DQN explores for half of training, replays half of it and syncs the target
         #    every 5,000 steps; C-PPO takes smaller, clipped gradient steps.
         # xg: both. xs: x with rewards ten times smaller (same objective, smaller targets).
+        # h20, h100: an exploratory action is kept 20 or 100 decisions, so that training
+        #    also holds a queue place (a fresh draw every decision joins the back each time).
+        # h100e: h100 with 1% instead of 5% random decisions at the end of D-DQN training.
         half=$((DDQN / 2))
         x="ddqn_eps_steps=$half ddqn_replay=$half ddqn_sync=5000 cppo_lr=1e-4 cppo_clip=0.5"
         for id in ${TUNE:-r g x xg xs}; do
@@ -106,6 +109,9 @@ case "$STEP" in
                 x) set_args="$x" extra="" ;;
                 xg) set_args="$x gamma=0.999" extra="" ;;
                 xs) set_args="$x" extra="--reward-scale 0.1 --zeta 0.001" ;;
+                h20) set_args="hold=20" extra="" ;;
+                h100) set_args="hold=100" extra="" ;;
+                h100e) set_args="hold=100 ddqn_eps_final=0.01" extra="" ;;
                 *) echo "unknown setting: $id" >&2; exit 2 ;;
             esac
             for seed in ${TUNE_SEEDS:-0 1}; do

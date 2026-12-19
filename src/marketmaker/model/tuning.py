@@ -35,13 +35,20 @@ class TrainSettings:
     """Training settings; every default is the value fixed in the reference code."""
 
     gamma: float = 0.99  # discount per decision, both agents
+    # Decisions an exploratory action is kept. A new quote price joins the back of the
+    # queue, so drawing a fresh action every decision (1, the reference) means training
+    # never holds a queue place for long, while the greedy policy that is scored does.
+    # C-PPO keeps each sampled action this long; D-DQN keeps each random action this long
+    # and starts them less often, so the share of random decisions is unchanged.
+    hold: int = 1
     cppo_lr: float = 3e-4
     cppo_clip: float = 0.0  # largest gradient norm; 0 = no clipping
     cppo_entropy: float = 0.01  # weight of the entropy bonus
     cppo_episodes: int = 16  # episodes collected per update
     ddqn_lr: float = 3e-4
     ddqn_clip: float = 0.0  # largest gradient norm; 0 = no clipping
-    ddqn_eps_steps: int = 100_000  # steps over which exploration falls from 100% to 5%
+    ddqn_eps_steps: int = 100_000  # steps over which exploration falls from 100% to the floor
+    ddqn_eps_final: float = 0.05  # share of random decisions after that
     ddqn_replay: int = 50_000  # transitions kept for replay
     ddqn_sync: int = 1_000  # steps between copies to the target network
     checkpoints: int = 0  # validation scorings per agent; 0 = return the last weights
@@ -51,8 +58,11 @@ class TrainSettings:
             raise ValueError("gamma must be in (0, 1]")
         if min(self.cppo_lr, self.ddqn_lr) <= 0:
             raise ValueError("learning rates must be positive")
-        if min(self.cppo_episodes, self.ddqn_eps_steps, self.ddqn_replay, self.ddqn_sync) < 1:
+        counts = (self.hold, self.cppo_episodes, self.ddqn_eps_steps, self.ddqn_replay)
+        if min(*counts, self.ddqn_sync) < 1:
             raise ValueError("counts must be at least 1")
+        if not 0.0 <= self.ddqn_eps_final <= 1.0:
+            raise ValueError("ddqn_eps_final must be in [0, 1]")
         if min(self.cppo_clip, self.ddqn_clip, self.cppo_entropy, self.checkpoints) < 0:
             raise ValueError("clips, entropy weight and checkpoints cannot be negative")
 
@@ -171,8 +181,14 @@ def train_cppo(
                 logp_b.append(float(logp))
                 val_b.append(float(value))
                 a_np = a.numpy()[0]
-                obs, r, done, _ = env.step(float(a_np[0]), float(a_np[1]))
-                rew_b.append(r)
+                reward, scale = 0.0, 1.0
+                for _kept in range(cfg.hold):  # one sampled action, kept ``hold`` decisions
+                    obs, r, done, _ = env.step(float(a_np[0]), float(a_np[1]))
+                    reward += scale * r
+                    scale *= cfg.gamma
+                    if done:
+                        break
+                rew_b.append(reward)
                 done_b.append(float(done))
 
         rewards = np.array(rew_b, dtype=np.float64)
@@ -180,11 +196,12 @@ def train_cppo(
         dones = np.array(done_b, dtype=np.float64)
         adv = np.zeros_like(rewards)
         last = 0.0
+        discount = cfg.gamma**cfg.hold  # between two sampled actions
         for t in reversed(range(len(rewards))):
             nonterm = 1.0 - dones[t]
             nv = values[t + 1] if t + 1 < len(values) else 0.0
-            delta = rewards[t] + cfg.gamma * nv * nonterm - values[t]
-            last = delta + cfg.gamma * 0.95 * nonterm * last
+            delta = rewards[t] + discount * nv * nonterm - values[t]
+            last = delta + discount * 0.95 * nonterm * last
             adv[t] = last
         returns = adv + values
         adv = (adv - adv.mean()) / (adv.std() + 1e-8)
@@ -275,10 +292,19 @@ def train_ddqn(
 
     obs = env.reset(int(rng.choice(data.train_episode_starts)))
     replay = _Replay(cfg.ddqn_replay, obs_dim, obs.dtype)
+    floor = cfg.ddqn_eps_final
+    slope = 0.95 if floor == 0.05 else 1.0 - floor
+    kept, kept_action = 0, 0  # decisions left of the random action being kept
     for step in range(total_steps):
-        eps = max(0.05, 1.0 - 0.95 * step / cfg.ddqn_eps_steps)
-        if rng.random() < eps:
+        eps = max(floor, 1.0 - slope * step / cfg.ddqn_eps_steps)
+        # Chance of starting a random action so that a share ``eps`` of decisions is random.
+        start = eps if cfg.hold == 1 else eps / (cfg.hold * (1.0 - eps) + eps)
+        if kept > 0:
+            action = kept_action
+            kept -= 1
+        elif rng.random() < start:
             action = int(rng.integers(0, len(actions)))
+            kept, kept_action = cfg.hold - 1, action
         else:
             with torch.no_grad():
                 action = int(q(torch.from_numpy(obs).float()).argmax())
@@ -288,6 +314,8 @@ def train_ddqn(
         else:
             nobs, r, done, _ = env.step(preset[0], preset[1])
         replay.append(obs, action, r, nobs, float(done))
+        if done:
+            kept = 0
         obs = env.reset(int(rng.choice(data.train_episode_starts))) if done else nobs
 
         if len(replay) >= 1_000:

@@ -766,13 +766,19 @@ def test_tuned_trainers_reproduce_the_reference_weights_at_default_settings() ->
         other, _ = tuning.train_ddqn(
             exp4, data, seed=3, total_steps=1300, settings=tuning.TrainSettings(gamma=0.9)
         )
+        kept = tuning.TrainSettings(hold=5, ddqn_eps_final=0.01)
+        kept_ddqn, _ = tuning.train_ddqn(exp4, data, seed=3, total_steps=1300, settings=kept)
+        kept_cppo, _ = tuning.train_cppo(exp4, data, seed=3, updates=2, settings=kept)
     assert curve == []
     for mine, reference in ((cppo, ref_cppo), (ddqn, ref_ddqn), (early, half)):
         for name, weight in reference.state_dict().items():
             assert torch.equal(mine.state_dict()[name], weight), name
     assert [p["step"] for p in early_curve] == [325.0, 650.0, 975.0, 1300.0]
     assert [p["selected"] for p in early_curve] == [0.0, 1.0, 0.0, 0.0]
-    assert any(not torch.equal(other.state_dict()[n], w) for n, w in ref_ddqn.state_dict().items())
+    for changed, reference in ((other, ref_ddqn), (kept_ddqn, ref_ddqn), (kept_cppo, ref_cppo)):
+        weights = changed.state_dict()
+        assert all(torch.isfinite(w).all() for w in weights.values())
+        assert any(not torch.equal(weights[n], w) for n, w in reference.state_dict().items())
 
 
 def test_training_settings_are_parsed_and_checked() -> None:
@@ -786,6 +792,9 @@ def test_training_settings_are_parsed_and_checked() -> None:
         parse_settings(["learning_rate=1"])
     with pytest.raises(ValueError):
         parse_settings(["gamma=1.5"])
+    with pytest.raises(ValueError):
+        parse_settings(["hold=0"])
+    assert parse_settings(["hold=20", "ddqn_eps_final=0.01"]).hold == 20
     assert checkpoint_marks(100, 10) == [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
     assert checkpoint_marks(3, 10) == [1, 2, 3]
     assert checkpoint_marks(0, 10) == [] and checkpoint_marks(100, 0) == []

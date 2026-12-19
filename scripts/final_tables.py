@@ -220,6 +220,9 @@ SETTING_NOTES = {
     "x": "longer exploration and replay (D-DQN), smaller clipped steps (C-PPO)",
     "xg": "both of the above",
     "xs": "as `x`, rewards ten times smaller",
+    "h20": "exploratory actions kept 20 decisions",
+    "h100": "exploratory actions kept 100 decisions",
+    "h100e": "kept 100 decisions, 1% random decisions at the end (D-DQN)",
 }
 
 
