@@ -18,10 +18,11 @@ the opposite price crosses it and has no queue position. We rebuilt the Nasdaq o
 book order by order from raw packet captures, put every simulated quote at the back of
 the real price-time queue, and tested the paper's claims one by one on NVDA and INTC.
 
-**Finding.** Under an order-level queue simulation, the paper's RL market maker at best
-ties a well-calibrated Avellaneda-Stoikov formula. Every dollar either one makes comes
-from queue priority in a large-tick stock, which the paper's fill rule cannot see and
-which a 5 ms delay mostly erases.
+**Finding.** Under an order-level queue simulation, the paper's RL market maker earns
+the same average profit as a well-calibrated Avellaneda-Stoikov formula with less risk:
+about 30% less profit variability and roughly half the inventory. Every dollar either
+one makes comes from queue priority in a large-tick stock, which the paper's fill rule
+cannot see and which a 5 ms delay mostly erases.
 
 ![Same strategy, same episodes, two fill assumptions](docs/results/figures/fill_assumption_both.png)
 
@@ -152,8 +153,8 @@ USD per episode (2,000 decisions on INTC, about 4 to 13 minutes).
 | --- | --- | --- |
 | The network predicts the next move | Partly | It predicts, but no better than one number, the top-of-book size imbalance: pooled test correlation 0.322 vs 0.315 on INTC, 0.284 vs 0.271 on NVDA |
 | Continuous actions (C-PPO) beat discrete (D-DQN) | Reversed | Selected C-PPO: −0.22 / −0.21 / +0.02 / −0.68 while barely trading; selected D-DQN: +6.04 / +6.53 / +5.82 / +8.23 |
-| RL beats Avellaneda-Stoikov | Tie | D-DQN minus calibrated AS on the same episodes: +1.77 ± 0.97 / −1.64 ± 1.05 / +1.21 ± 1.02 / −0.21 ± 1.82 |
-| RL beats simple rules | Partly | Beats random quoting by 8.63 to 17.47; does not beat a fixed quote one tick behind the best price on average, only on variability |
+| RL beats Avellaneda-Stoikov | Tie on profit, ahead on risk | D-DQN minus calibrated AS on the same episodes: +1.77 ± 0.97 / −1.64 ± 1.05 / +1.21 ± 1.02 / −0.21 ± 1.82. Mean profit divided by its standard deviation per episode: 0.75 / 0.87 / 0.89 / 1.08 against 0.40 / 0.70 / 0.57 / 0.74 |
+| RL beats simple rules | Partly | Beats random quoting by 8.63 to 17.47; average profit is below a fixed quote one tick behind the best price, but that rule carries six times the variability and about eight times the inventory |
 | Agents are profitable | Partly | INTC D-DQN is positive on all four days; on NVDA both agents learn to stop quoting |
 | Robust to latency | No | With 5 ms latency D-DQN falls to +2.32 / +1.92 / +0.62 / +0.57 |
 | The `cross` fill rule is adequate | No | 0 shares filled for every INTC policy on every day at this decision frequency |
@@ -177,8 +178,16 @@ across twelve candidates, gave a model that was profitable on every test day.
 **Where the profit comes from.** 91% to 97% of the selected D-DQN's fills are earned by
 waiting in the queue, and the price is 0.28 to 0.50 ticks in its favor after a fill.
 Every profitable policy on INTC ends up quoting about one tick behind the best price.
-The agent holds less inventory than calibrated AS (mean absolute inventory 0.22 to 0.30
-lots against 0.36 to 0.68).
+**Where RL is ahead: risk.** Pooled over the four test days (USD per episode):
+
+| Policy | Mean profit | Standard deviation | Mean / standard deviation | Mean absolute inventory (lots, by day) |
+| --- | --- | --- | --- | --- |
+| D-DQN, selected on validation | 6.43 | 7.69 | 0.84 | 0.22 to 0.30 |
+| AS, calibrated | 6.06 | 11.02 | 0.55 | 0.36 to 0.68 |
+| Fixed quote one tick behind the best price | 9.23 | 45.31 | 0.20 | 1.51 to 2.53 |
+
+The ratio is higher for D-DQN than for calibrated AS on each of the four test days and
+on both validation days. It was not tested for statistical significance.
 
 **What the fill assumption changes** (same policy, same episodes):
 
@@ -198,8 +207,9 @@ against −18.69 for calibrated AS).
 
 ## Limitations
 
-- It is a tie with calibrated AS, not a win, and on average the agent does not beat the
-  simplest rule that quotes one tick back.
+- On average profit it is a tie with calibrated AS, and the agent is below the simplest
+  rule that quotes one tick back. Its advantage is lower risk, and that advantage was
+  not tested for statistical significance.
 - Four test days, one of them a crash day. Standard errors treat episodes as
   independent; the real unit is the day.
 - The model was selected from twelve candidates with ten checkpoints each on two
