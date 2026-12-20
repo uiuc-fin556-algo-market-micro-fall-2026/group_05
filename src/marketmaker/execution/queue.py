@@ -51,6 +51,8 @@ class Quote:
     # "through" our price, executions "behind" us at our price, "crossing" orders that
     # rested at or through our price, and "hidden" trades through it.
     last_fill: dict[str, int] = field(default_factory=dict)
+    # True when the venue refused the quote on arrival (see ``post_only_on_arrival``).
+    rejected: bool = False
 
 
 class QueueFillModel:
@@ -59,6 +61,13 @@ class QueueFillModel:
     ``latency_ns`` delays the moment a new quote becomes live (and, symmetrically, the
     moment the quote it replaces stops being live); orders added during that delay keep
     priority over us.
+
+    ``post_only_on_arrival`` applies the post-only check when the quote reaches the
+    venue instead of when it was decided: if an opposite-side order came to rest at or
+    through our price during the delay, the quote would lock or cross the market on
+    arrival and is rejected (it never becomes live). Without it such a quote would be
+    filled at its own stale price, worse than the market, which overstates the cost of
+    latency. It has no effect at zero latency.
     """
 
     def __init__(
@@ -68,6 +77,7 @@ class QueueFillModel:
         latency_ns: int = 0,
         crossing_adds: bool = True,
         hidden_through: bool = False,
+        post_only_on_arrival: bool = False,
     ) -> None:
         if type(latency_ns) is not int or latency_ns < 0:
             raise ValueError("latency_ns must be a nonnegative integer")
@@ -75,6 +85,7 @@ class QueueFillModel:
         self.latency_ns = latency_ns
         self.crossing_adds = crossing_adds
         self.hidden_through = hidden_through
+        self.post_only_on_arrival = post_only_on_arrival
         rows = tape.n_rows
         # Per-interval extremes let the common "nothing came near our price" step
         # return without scanning the interval.
@@ -130,11 +141,31 @@ class QueueFillModel:
         tape = self.tape
         active_ns = tape.grid_time_ns[row] + self.latency_ns
         priority = tape.grid_seq[row]
+        rejected = False
         if self.latency_ns:
             index = bisect_left(tape.add_time_ns, active_ns)
             if index:
                 priority = max(priority, tape.add_seq[index - 1])
-        return Quote(side, price, qty, priority, active_ns, row, self.queue_ahead(row, side, price))
+            if self.post_only_on_arrival:
+                opposite = -side
+                for i in range(tape.grid_add_lo[row], index):
+                    if tape.add_side[i] != opposite:
+                        continue
+                    level = tape.add_price[i]
+                    if level <= price if side == BID else level >= price:
+                        rejected = True
+                        break
+        quote = Quote(
+            side,
+            price,
+            0 if rejected else qty,
+            priority,
+            active_ns,
+            row,
+            self.queue_ahead(row, side, price),
+        )
+        quote.rejected = rejected
+        return quote
 
     def advance(self, quote: Quote, row: int, *, until_ns: int | None = None) -> int:
         """Shares filled during the interval after decision ``row``; updates the quote.

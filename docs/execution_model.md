@@ -139,6 +139,18 @@ The environment keeps a quote working while its price is unchanged (it keeps its
 and sends it to the back when the price changes. `latency_ns` delays both the new
 quote going live and the old quote's cancel; orders that arrive in between stay ahead.
 
+With latency three things follow, and each is tested:
+
+- The replaced quote stays live until its cancel arrives, even when that is later than
+  the next decision, and anything it trades in that window is booked at its own price.
+  (Until 2026-12-20 such fills were booked at the price of the new quote, which hid
+  the cost of latency; every 5 ms result was re-scored after the fix.)
+- The post-only check is applied when the new quote arrives, not when it was decided:
+  if an opposite-side order came to rest at or through its price during the delay, the
+  quote is rejected and that side has no quote until the next decision. In the INTC
+  runs 1% to 3% of re-quotes are rejected this way.
+- Zero-latency results do not pass through either rule.
+
 ## Imbalance-leaning baselines
 
 The reference action space (and the authors' simulator) moves the quote centre only

@@ -24,6 +24,7 @@
 #   tuned      the agents picked by scripts/select_tuned.py, scored on every date under
 #              queue fills with zero and with 5 ms latency (two quick runs), and under
 #              all three fill rules (a slower third run)
+#   latency_tuned  only the 5 ms scoring of the picked agents and of the rule policies
 set -euo pipefail
 
 SYMBOL=${1:?usage: run_final_report.sh SYMBOL STEP}
@@ -64,6 +65,7 @@ case "$SYMBOL" in
         ;;
 esac
 SEED0_DIR="$RUNS/rl_${TAG}_queue${NAME}_s0"
+TUNED_DIR="$RUNS/rl_${TAG}_queue${NAME}_tunedsrc"
 
 launch() {  # variant, C-PPO updates, D-DQN steps, extra arguments, event-script step
     VARIANT=$1 CPPO_UPDATES=$2 DDQN_STEPS=$3 RL_ARGS="$LIMITS $4" \
@@ -87,7 +89,8 @@ case "$STEP" in
         ;;
     latency)
         launch _s0_lat5 0 0 "--seed 0 --agents $SEED0_DIR --latency-us 5000" train
-        launch _base_lat5 0 0 "--as-grid --latency-us 5000" baselines
+        # SKIP_BASE=1: the rule policies were already scored by latency_tuned.
+        [ -n "${SKIP_BASE:-}" ] || launch _base_lat5 0 0 "--as-grid --latency-us 5000" baselines
         ;;
     zeta)
         launch _s0_z001 "$UPDATES" "$DDQN" "--seed 0 --zeta 0.001" train
@@ -123,11 +126,15 @@ case "$STEP" in
         done
         ;;
     tuned)
-        TUNED_DIR="$RUNS/rl_${TAG}_queue${NAME}_tunedsrc"
         launch _tuned 0 0 "--agents $TUNED_DIR --agents-only --fill-modes queue" train
         launch _tuned_lat5 0 0 \
             "--agents $TUNED_DIR --agents-only --fill-modes queue --latency-us 5000" train
         launch _tuned_modes 0 0 "--agents $TUNED_DIR --agents-only" train
+        ;;
+    latency_tuned)
+        launch _tuned_lat5 0 0 \
+            "--agents $TUNED_DIR --agents-only --fill-modes queue --latency-us 5000" train
+        launch _base_lat5 0 0 "--as-grid --latency-us 5000" baselines
         ;;
     *)
         echo "unknown step: $STEP" >&2

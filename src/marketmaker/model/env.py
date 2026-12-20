@@ -77,6 +77,9 @@ class L3MarketMakingEnv:
         self.cfg = config or L3EnvConfig()
         self._fill_models: dict[int, QueueFillModel] = {}
         self._quotes: dict[int, Quote | None] = {BID: None, ASK: None}
+        # Replaced or cancelled quotes whose cancel has not reached the venue yet, with
+        # the exchange time at which each stops being live. Empty without latency.
+        self._dying: dict[int, list[tuple[Quote, int]]] = {BID: [], ASK: []}
         self.t = 0
         self.start = 0
         self.shares = 0
@@ -114,6 +117,7 @@ class L3MarketMakingEnv:
         self.prev_value = 0.0
         self.lean_usd = 0.0
         self._quotes = {BID: None, ASK: None}
+        self._dying = {BID: [], ASK: []}
         self._reset_stats()
         return self.obs()
 
@@ -127,6 +131,7 @@ class L3MarketMakingEnv:
         spread_capture = 0.0
         volume = 0.0
         bought = sold = 0
+        bought_usd = sold_usd = 0.0
 
         if close_position:
             self._cancel_all(t)
@@ -140,9 +145,13 @@ class L3MarketMakingEnv:
             room_short = cfg.omega * cfg.trade_unit + self.shares
             bid_qty = min(cfg.trade_unit, room_long)
             ask_qty = min(cfg.trade_unit, room_short)
+            # Every fill is booked at the price of the quote that traded. With latency
+            # that can be the previous quote, still live until its cancel arrives.
+            bid_fills: list[tuple[int, int]] = []
+            ask_fills: list[tuple[int, int]] = []
             if cfg.fill_mode == "queue":
-                bought = self._work(t, BID, bid_i if bid_qty > 0 else None, bid_qty)
-                sold = self._work(t, ASK, ask_i if ask_qty > 0 else None, ask_qty)
+                bid_fills = self._work(t, BID, bid_i if bid_qty > 0 else None, bid_qty)
+                ask_fills = self._work(t, ASK, ask_i if ask_qty > 0 else None, ask_qty)
             else:
                 bid = bid_i * PRICE_SCALE
                 ask = ask_i * PRICE_SCALE
@@ -155,16 +164,23 @@ class L3MarketMakingEnv:
                     # opposite best price, not merely equal to it.
                     bid_hit = bool(d.best_ask[nxt] < bid)
                     ask_hit = bool(d.best_bid[nxt] > ask)
-                bought = bid_qty if bid_hit and bid_qty > 0 else 0
-                sold = ask_qty if ask_hit and ask_qty > 0 else 0
-            for qty, price_i, sign in ((bought, bid_i, 1), (sold, ask_i, -1)):
-                if not qty:
-                    continue
-                price = price_i * PRICE_SCALE
-                self.shares += sign * qty
-                self.cash += -sign * qty * price + qty * cfg.maker_rebate
-                spread_capture += sign * qty * (mid_next - price)
-                volume += qty * price
+                if bid_hit and bid_qty > 0:
+                    bid_fills = [(bid_qty, bid_i)]
+                if ask_hit and ask_qty > 0:
+                    ask_fills = [(ask_qty, ask_i)]
+            for fills, sign in ((bid_fills, 1), (ask_fills, -1)):
+                for qty, price_i in fills:
+                    price = price_i * PRICE_SCALE
+                    self.shares += sign * qty
+                    self.cash += -sign * qty * price + qty * cfg.maker_rebate
+                    spread_capture += sign * qty * (mid_next - price)
+                    volume += qty * price
+                    if sign > 0:
+                        bought += qty
+                        bought_usd += qty * price
+                    else:
+                        sold += qty
+                        sold_usd += qty * price
             self.stats["quoted_steps"] += 1
             self.stats["bid_fill_shares"] += bought
             self.stats["ask_fill_shares"] += sold
@@ -178,7 +194,15 @@ class L3MarketMakingEnv:
 
         self.t = nxt
         done = self.t - self.start >= cfg.episode_len
-        info = {"volume": volume, "inv": self.inv, "bought": float(bought), "sold": float(sold)}
+        info = {
+            "volume": volume,
+            "inv": self.inv,
+            "bought": float(bought),
+            "sold": float(sold),
+            # Notional of the passive fills, so a caller can recover the fill prices.
+            "bought_usd": bought_usd,
+            "sold_usd": sold_usd,
+        }
         if done:
             self._cancel_all(self.t)
             if cfg.terminal_close == "mid":
@@ -236,6 +260,7 @@ class L3MarketMakingEnv:
             "fill_behind_shares": 0.0,
             "fill_crossing_shares": 0.0,
             "fill_hidden_shares": 0.0,
+            "rejected_quotes": 0.0,
         }
 
     def _count_sources(self, quote: Quote) -> None:
@@ -252,55 +277,78 @@ class L3MarketMakingEnv:
                 latency_ns=cfg.latency_ns,
                 crossing_adds=cfg.crossing_adds,
                 hidden_through=cfg.hidden_through,
+                # Quotes are post-only; with latency the venue applies that on arrival.
+                post_only_on_arrival=True,
             )
             self._fill_models[index] = model
         return model
 
-    def _work(self, t: int, side: int, price: int | None, qty: int) -> int:
-        """Keep, re-price or cancel one side's quote and collect this interval's fills."""
+    def _work(self, t: int, side: int, price: int | None, qty: int) -> list[tuple[int, int]]:
+        """Keep, re-price or cancel one side's quote; this interval's fills as (shares, price).
+
+        With latency a replaced quote stays live until its cancel reaches the venue, and
+        the quote that replaces it becomes live at that same moment. Both windows can
+        run past the current interval, so replaced quotes are kept until they expire.
+        """
         model = self._model(t)
         row = int(self.d.row_local[t])
+        fills: list[tuple[int, int]] = []
         current = self._quotes[side]
         if current is not None and current.remaining <= 0:
             current = None
-        if current is not None and price is not None and current.price == price:
+        kept = current is not None and price is not None and current.price == price
+        replacement: Quote | None = None
+        if kept:
+            assert current is not None
             # Same price: the resting quote keeps its place in the queue. It is topped
             # up only by leaving the unfilled remainder working.
             self.stats["kept_quotes"] += 1
             # Shrinking a resting order keeps its priority; never work more than the
             # inventory cap allows.
             current.remaining = min(current.remaining, qty)
-            filled = model.advance(current, row)
-            self._count_sources(current)
-            self._quotes[side] = current
-            return filled
-        filled = 0
-        replacement: Quote | None = None
-        if price is not None:
-            replacement = model.place(row, side, price, qty)
-            self.stats["requotes"] += 1
-            if replacement.queue_ahead is not None:
-                self.stats["queue_ahead_sum"] += replacement.queue_ahead
-                self.stats["queue_ahead_count"] += 1
-        if current is not None and self.cfg.latency_ns:
-            # The cancel reaches the venue only after the latency; until then the old
-            # quote can still trade.
-            stop = int(self.d.time_ns[t]) + self.cfg.latency_ns
-            got = model.advance(current, row, until_ns=stop)
-            self._count_sources(current)
-            filled += got
-            if replacement is not None:
-                replacement.remaining = max(0, replacement.remaining - got)
-        if replacement is not None and replacement.remaining > 0:
-            filled += model.advance(replacement, row)
-            self._count_sources(replacement)
+            replacement = current
+        else:
+            if price is not None:
+                replacement = model.place(row, side, price, qty)
+                self.stats["requotes"] += 1
+                if replacement.rejected:
+                    self.stats["rejected_quotes"] += 1
+                if replacement.queue_ahead is not None:
+                    self.stats["queue_ahead_sum"] += replacement.queue_ahead
+                    self.stats["queue_ahead_count"] += 1
+            if current is not None and self.cfg.latency_ns:
+                # The cancel reaches the venue only after the latency; until then the
+                # old quote can still trade, at its own price.
+                self._dying[side].append((current, int(self.d.time_ns[t]) + self.cfg.latency_ns))
+
+        earlier = 0  # shares already filled this interval by quotes sent before
+        still_dying: list[tuple[Quote, int]] = []
+        interval_end = int(self.d.time_ns[t + 1])
+        for old, stop in self._dying[side]:
+            old.remaining = max(0, old.remaining - earlier)
+            got = model.advance(old, row, until_ns=stop)
+            if got:
+                self._count_sources(old)
+                fills.append((got, old.price))
+                earlier += got
+            if old.remaining > 0 and stop > interval_end:
+                still_dying.append((old, stop))
+        self._dying[side] = still_dying
+        if replacement is not None:
+            replacement.remaining = max(0, replacement.remaining - earlier)
+            if replacement.remaining > 0:
+                got = model.advance(replacement, row)
+                if got:
+                    self._count_sources(replacement)
+                    fills.append((got, replacement.price))
         self._quotes[side] = replacement
-        return filled
+        return fills
 
     def _cancel_all(self, t: int) -> None:
         # Cancels at an episode boundary or before a market-order close are treated as
         # immediate; latency applies to re-quotes inside the episode.
         self._quotes = {BID: None, ASK: None}
+        self._dying = {BID: [], ASK: []}
 
     def _flatten(self, t: int) -> tuple[int, float]:
         """Close the position with a market order at the displayed touch."""

@@ -22,7 +22,8 @@ the real price-time queue, and tested the paper's claims one by one on NVDA and 
 the same average profit as a well-calibrated Avellaneda-Stoikov formula with less risk:
 about 30% less profit variability and roughly half the inventory. Every dollar either
 one makes comes from queue priority in a large-tick stock, which the paper's fill rule
-cannot see and which a 5 ms delay mostly erases.
+cannot see. That profit also depends on cancelling instantly: with a 5 ms delay the
+agent loses money on all four test days.
 
 ![Same strategy, same episodes, two fill assumptions](docs/results/figures/fill_assumption_both.png)
 
@@ -156,7 +157,7 @@ USD per episode (2,000 decisions on INTC, about 4 to 13 minutes).
 | RL beats Avellaneda-Stoikov | Tie on profit, ahead on risk | D-DQN minus calibrated AS on the same episodes: +1.77 ± 0.97 / −1.64 ± 1.05 / +1.21 ± 1.02 / −0.21 ± 1.82. Mean profit divided by its standard deviation per episode: 0.75 / 0.87 / 0.89 / 1.08 against 0.40 / 0.70 / 0.57 / 0.74 |
 | RL beats simple rules | Partly | Beats random quoting by 8.63 to 17.47; average profit is below a fixed quote one tick behind the best price, but that rule carries six times the variability and about eight times the inventory |
 | Agents are profitable | Partly | INTC D-DQN is positive on all four days; on NVDA both agents learn to stop quoting |
-| Robust to latency | No | With 5 ms latency D-DQN falls to +2.32 / +1.92 / +0.62 / +0.57 |
+| Robust to latency | No | With 5 ms latency D-DQN goes from +6.04 / +6.53 / +5.82 / +8.23 to −5.28 / −0.27 / −0.72 / −4.77 |
 | The `cross` fill rule is adequate | No | 0 shares filled for every INTC policy on every day at this decision frequency |
 
 **RL training needed model selection.** Trained as the reference code does, the
@@ -189,6 +190,26 @@ Every profitable policy on INTC ends up quoting about one tick behind the best p
 The ratio is higher for D-DQN than for calibrated AS on each of the four test days and
 on both validation days. It was not tested for statistical significance.
 
+**With a 5 ms delay the ranking reverses.** Same policies, same episodes, queue fills,
+every order and cancel delayed by 5 ms (USD per episode):
+
+| Policy | 04-07 stress | 04-10 | 04-22 | 04-25 | Pooled, 0 ms | Pooled, 5 ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| D-DQN, selected on validation | −5.28 ± 0.89 | −0.27 ± 0.61 | −0.72 ± 0.82 | −4.77 ± 1.53 | 6.43 | −3.05 |
+| AS, calibrated | −0.92 ± 1.00 | +1.97 ± 0.79 | −0.90 ± 1.21 | −3.35 ± 2.01 | 6.06 | −0.26 |
+| Fixed quote one tick behind the best price | +6.97 ± 3.74 | +6.08 ± 2.10 | +0.11 ± 2.79 | +9.04 ± 6.75 | 9.23 | 6.10 |
+| Random quoting | −25.96 | −14.07 | −10.66 | −14.20 | −6.53 | −18.91 |
+
+At zero latency a policy that moves its quote escapes at once. With a delay the old
+quote is still in the book when the market reaches it: the share of the agent's fills
+earned by waiting in the queue drops from 91%–97% to 65%–86%, and the price ten
+decisions after a fill goes from 0.28–0.46 ticks in its favor to between −0.17 and
++0.02. The two
+policies that react to the book lose their profit; the rule that only follows the mid
+keeps about two thirds of it. The agent was trained with zero latency, so this measures
+a policy used outside the conditions it learned in, not what RL could do if trained
+with the delay.
+
 **What the fill assumption changes** (same policy, same episodes):
 
 | Case | Queue fills | Touch fills | Difference |
@@ -216,9 +237,15 @@ against −18.69 for calibrated AS).
   validation days. The test days were scored once, for the selected model only.
 - Decision frequency, the INTC quote limits and the predictor variant were fixed while
   looking at 04-07 and 04-25. The cleanest test days are 04-10 and 04-22.
-- A 5 ms delay removes most of the profit for both methods (weighted by episodes,
-  D-DQN keeps 28% and calibrated AS 35%). Only one latency value was tested and the
-  agent was not retrained with latency.
+- With a 5 ms delay the selected agent loses money on all four test days and
+  calibrated AS falls to about zero; only the fixed one-tick-back rule stays positive.
+  The tie on profit and the lower risk hold at zero latency only. One latency value was
+  tested and the agent was not retrained with latency.
+- The 5 ms figures in earlier versions of this README (D-DQN +2.32 / +1.92 / +0.62 /
+  +0.57) were wrong. The simulator booked a fill of the old, not yet cancelled quote at
+  the price of the new quote, which hid the cost of latency. The error was found
+  because random quoting became profitable under latency, was fixed on 2026-12-20, and
+  every 5 ms result was re-scored. Zero-latency results were not affected.
 - Our 100 shares do not move the market in the simulation: no impact, historical
   cancels unchanged, no fees or rebates.
 - The book is Nasdaq only, not the consolidated market.
