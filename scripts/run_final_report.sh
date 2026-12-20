@@ -89,7 +89,8 @@ case "$STEP" in
         ;;
     latency)
         launch _s0_lat5 0 0 "--seed 0 --agents $SEED0_DIR --latency-us 5000" train
-        launch _base_lat5 0 0 "--as-grid --latency-us 5000" baselines
+        # SKIP_BASE=1: the rule policies were already scored by latency_tuned.
+        [ -n "${SKIP_BASE:-}" ] || launch _base_lat5 0 0 "--as-grid --latency-us 5000" baselines
         ;;
     zeta)
         launch _s0_z001 "$UPDATES" "$DDQN" "--seed 0 --zeta 0.001" train
