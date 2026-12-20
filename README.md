@@ -46,7 +46,10 @@ Biographical and contact information:
   B.S. in Information Sciences with a minor in Computer Science at the University of Illinois
   Urbana-Champaign (2025). Contact: [amaank3@illinois.edu](mailto:amaank3@illinois.edu).
   GitHub: [amaank3](https://github.com/amaank3).
-- **Ching-Hao Chang** —
+- **Ching-Hao Chang** — M.S. Financial Engineering, University of Illinois
+  Urbana-Champaign (December 2026); B.B.A., National Taiwan University. Contact:
+  [cc202@illinois.edu](mailto:cc202@illinois.edu). GitHub:
+  [araschang](https://github.com/araschang).
 - **Chia-Chun (Lambert) Hsu** — M.S. Financial Engineering, University of Illinois
   Urbana-Champaign (December 2026); B.S. Computer Science, National Taiwan University
   of Science and Technology. GitHub: `Hsu47`.
@@ -355,6 +358,13 @@ tables and the figures are committed.
 
 ## Use of AI tools
 
+- **Part 2 (queue).** Claude Code (Anthropic's coding agent) was used under the
+  student's direction: profiling and reducing the memory of tape building on the shared
+  machine, writing and testing the queue-analysis code and the plotting script, running
+  the tape builds and the analysis on the course machine, and drafting
+  `docs/queue_analysis.md`. The results and conclusions were reviewed by the student.
+  Only file names, sizes and aggregate statistics were shown to the tool; packet
+  contents and row-level records were not.
 - **Part 3 (model and evaluation).** Claude Code (Anthropic's coding agent) was used
   throughout: writing and testing the execution-integration and model code under the
   student's direction, operating the experiments on the course machine through the
