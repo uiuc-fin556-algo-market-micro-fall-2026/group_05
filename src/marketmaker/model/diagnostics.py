@@ -86,13 +86,15 @@ def diagnose_policy(
             add("steps", 1)
             add("abs_inventory_units_sum", abs(info["inv"]))
             if not close:
-                for qty, price_i, sign in (
-                    (info["bought"], bid_i, 1.0),
-                    (info["sold"], ask_i, -1.0),
+                # Average price of the quotes that actually traded: with latency a fill
+                # can belong to the previous quote, not the one decided at this step.
+                for qty, notional, sign in (
+                    (info["bought"], info["bought_usd"], 1.0),
+                    (info["sold"], info["sold_usd"], -1.0),
                 ):
                     if not qty:
                         continue
-                    price = price_i * PRICE_SCALE
+                    price = notional / qty
                     add("bid_fill_steps" if sign > 0 else "ask_fill_steps", 1)
                     add("passive_shares", qty)
                     add("edge_at_quote_usd", qty * sign * (mid - price))

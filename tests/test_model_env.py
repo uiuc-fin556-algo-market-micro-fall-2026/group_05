@@ -217,6 +217,44 @@ def test_latency_keeps_the_new_quote_out_of_early_trades() -> None:
     assert slow.step(0.0, 1.0)[3]["bought"] == 0  # the 200 arrived first and took the print
 
 
+@pytest.mark.parametrize(
+    ("latency_ns", "behind_at", "sell_at", "fill_step", "filled"),
+    [
+        # The old bid trades in the interval of the decision that replaced it.
+        (SECOND // 2, 600_000_000, SECOND + 100, 1, 100),
+        # Its cancel is still in flight one interval later.
+        (3 * SECOND // 2, 1_600_000_000, 2_200_000_000, 2, 100),
+        # The sell arrives after the cancel: nothing trades.
+        (3 * SECOND // 2, 1_600_000_000, 2_600_000_000, 2, 0),
+    ],
+)
+def test_replaced_quote_trades_at_its_own_price_until_the_cancel_arrives(
+    latency_ns: int, behind_at: int, sell_at: int, fill_step: int, filled: int
+) -> None:
+    def flow(market: SyntheticMarket) -> None:
+        market.submit(OPEN + behind_at, BID, PX - TICK, 200)  # behind our live bid
+        market.submit(OPEN + sell_at, ASK, PX - TICK, 400, ioc=True)  # 300 ahead, 100 behind
+
+    from dataclasses import replace
+
+    data = with_features([small_book(flow)])
+    config = replace(QUOTE_AT_TOUCH, max_spread=0.06, latency_ns=latency_ns)
+    env = L3MarketMakingEnv(data, config)
+    env.reset(0)
+    infos = [env.step(0.0, 1 / 3)[3]]  # bid at the touch, 99.99
+    assert env.quote_prices(0.0, 1.0)[0] == PX - 3 * TICK
+    infos.append(env.step(0.0, 1.0)[3])  # re-priced to 99.97; the 99.99 bid is still live
+    infos.append(env.step(0.0, 1.0)[3])
+    assert [int(info["bought"]) for info in infos] == [
+        filled if step == fill_step else 0 for step in range(3)
+    ]
+    # Booked at the price of the quote that traded, not at the new quote's price.
+    assert infos[fill_step]["bought_usd"] == pytest.approx(filled * 99.99)
+    # The episode ends here and the position is sold at the 99.99 bid: bought at 99.99,
+    # the round trip is flat. Booking the fill at the new 99.97 quote would show +2.00.
+    assert env.shares == 0 and env.cash == pytest.approx(0.0, abs=1e-6)
+
+
 def test_closing_crosses_the_spread_and_pays_the_fee() -> None:
     def flow(market: SyntheticMarket) -> None:
         market.submit(OPEN + 100, ASK, PX - 2 * TICK, 400, ioc=True)  # trades through 99.99
