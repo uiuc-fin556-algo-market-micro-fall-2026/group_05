@@ -255,6 +255,36 @@ def test_replaced_quote_trades_at_its_own_price_until_the_cancel_arrives(
     assert env.shares == 0 and env.cash == pytest.approx(0.0, abs=1e-6)
 
 
+def test_quote_that_would_cross_on_arrival_is_rejected() -> None:
+    def flow(market: SyntheticMarket) -> None:
+        market.submit(OPEN + 100, ASK, PX - TICK, 300, ioc=True)  # the 99.99 bid is gone
+        market.submit(OPEN + 200, ASK, PX - TICK, 100)  # an ask rests at our price
+        market.submit(OPEN + 600_000_000, ASK, PX - 2 * TICK, 100)  # after we arrive
+        market.submit(OPEN + 700_000_000, BID, PX - 3 * TICK, 300)
+
+    from dataclasses import replace
+
+    from marketmaker.execution.queue import QueueFillModel
+
+    tape = small_book(flow)
+    naive = QueueFillModel(tape, latency_ns=SECOND // 2)
+    stale = naive.place(0, BID, PX - TICK, 100)
+    assert not stale.rejected and naive.advance(stale, 0) == 100  # bought above the market
+    checked = QueueFillModel(tape, latency_ns=SECOND // 2, post_only_on_arrival=True)
+    late = checked.place(0, BID, PX - TICK, 100)
+    assert late.rejected and checked.advance(late, 0) == 0
+    # No latency: the quote is in the book before the market moves, so nothing changes.
+    prompt = QueueFillModel(tape, post_only_on_arrival=True)
+    assert not prompt.place(0, BID, PX - TICK, 100).rejected
+
+    env = L3MarketMakingEnv(
+        with_features([tape]), replace(QUOTE_AT_TOUCH, latency_ns=SECOND // 2, episode_len=1)
+    )
+    env.reset(0)
+    assert env.step(0.0, 1.0)[3]["bought"] == 0
+    assert env.stats["rejected_quotes"] == 1
+
+
 def test_closing_crosses_the_spread_and_pays_the_fee() -> None:
     def flow(market: SyntheticMarket) -> None:
         market.submit(OPEN + 100, ASK, PX - 2 * TICK, 400, ioc=True)  # trades through 99.99

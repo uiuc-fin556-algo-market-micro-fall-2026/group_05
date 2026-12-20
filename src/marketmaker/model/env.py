@@ -260,6 +260,7 @@ class L3MarketMakingEnv:
             "fill_behind_shares": 0.0,
             "fill_crossing_shares": 0.0,
             "fill_hidden_shares": 0.0,
+            "rejected_quotes": 0.0,
         }
 
     def _count_sources(self, quote: Quote) -> None:
@@ -276,6 +277,8 @@ class L3MarketMakingEnv:
                 latency_ns=cfg.latency_ns,
                 crossing_adds=cfg.crossing_adds,
                 hidden_through=cfg.hidden_through,
+                # Quotes are post-only; with latency the venue applies that on arrival.
+                post_only_on_arrival=True,
             )
             self._fill_models[index] = model
         return model
@@ -308,6 +311,8 @@ class L3MarketMakingEnv:
             if price is not None:
                 replacement = model.place(row, side, price, qty)
                 self.stats["requotes"] += 1
+                if replacement.rejected:
+                    self.stats["rejected_quotes"] += 1
                 if replacement.queue_ahead is not None:
                     self.stats["queue_ahead_sum"] += replacement.queue_ahead
                     self.stats["queue_ahead_count"] += 1

@@ -121,6 +121,7 @@ def diagnose_policy(
             "fill_behind_shares",
             "fill_crossing_shares",
             "fill_hidden_shares",
+            "rejected_quotes",
         ):
             add(key, env.stats[key])
         add("episodes", 1)
@@ -161,6 +162,9 @@ def diagnose_policy(
             )
             for name in ("through", "behind", "crossing", "hidden"):
                 row[f"share_of_fills_{name}"] = acc[f"fill_{name}_shares"] / per_share
+            row["share_of_requotes_rejected_on_arrival"] = acc["rejected_quotes"] / max(
+                acc["requotes"], 1.0
+            )
         for rows in markout_rows:
             row[f"markout_{rows}_rows_ticks_per_share"] = (
                 acc.get(f"markout_{rows}_usd", 0.0) / per_share / tick
