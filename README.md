@@ -46,6 +46,7 @@ Biographical and contact information:
   B.S. in Information Sciences with a minor in Computer Science at the University of Illinois
   Urbana-Champaign (2025). Contact: [amaank3@illinois.edu](mailto:amaank3@illinois.edu).
   GitHub: [amaank3](https://github.com/amaank3).
+- **Ching-Hao Chang** —
 - **Chia-Chun (Lambert) Hsu** — M.S. Financial Engineering, University of Illinois
   Urbana-Champaign (December 2026); B.S. Computer Science, National Taiwan University
   of Science and Technology. GitHub: `Hsu47`.
