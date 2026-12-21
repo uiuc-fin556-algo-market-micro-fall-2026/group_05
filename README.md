@@ -227,9 +227,18 @@ with the delay.
 best price has roughly 2,000 to 9,000 shares ahead of it; being early in that queue is
 worth money. NVDA has a tick under 1 basis point and a few hundred to about 1,300 shares
 ahead; no rule
-policy is reliably profitable there, and the agents trained with the reference settings
-learn to stay out, which limits their loss on the crash day (−3.72 and −6.72 on average
-against −18.69 for calibrated AS).
+policy is reliably profitable there, and the agents learn to stay out. That holds for
+the reference training and after the same checkpoint selection used on INTC (four
+candidates). On the three ordinary test days the selected agents trade 13 to 139 shares
+per episode and end within a dollar of zero (C-PPO +0.58 / +0.07 / −0.83, D-DQN −0.02 /
+−0.13 / −0.21). On the crash day they lose −3.18 and −3.54 against −18.69 for
+calibrated AS (paired difference +15.51 ± 3.51 and +15.14 ± 3.83).
+
+With a 5 ms delay on NVDA, calibrated AS goes from −18.69 / −2.73 / +3.38 / +0.59 to
+−96.05 / −31.44 / −13.00 / −16.07. The selected agents lose −44.25 and −50.51 on the
+crash day and between −3.73 and +0.01 on the other three days. On the crash day one
+decision lasts about 4 ms on average, which is shorter than the delay, so a quote is
+often already stale when it reaches the book.
 
 ## Limitations
 
@@ -256,7 +265,8 @@ against −18.69 for calibrated AS).
 - The book is Nasdaq only, not the consolidated market.
 - C-PPO did not learn a useful policy, and pre-training the network gave no measurable
   benefit to the agents in an early small experiment.
-- NVDA agents were trained with the reference settings only.
+- NVDA model selection used four candidates (twelve on INTC). The selected NVDA agents
+  barely trade, so NVDA says little about how well RL quotes when it does trade.
 
 ## Future work
 

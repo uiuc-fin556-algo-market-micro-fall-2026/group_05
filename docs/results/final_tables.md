@@ -104,7 +104,46 @@ Each candidate is one training run scored ten times during training on the valid
 | candidate | setting | C-PPO | D-DQN |
 |---|---|---|---|
 | `h100e_s0` | kept 100 decisions, 1% random decisions at the end (D-DQN) | best -0.10 at 20; last -0.38 | best +0.22 at 1,400,000; last -0.88 |
-| `h100e_s1` | kept 100 decisions, 1% random decisions at the end (D-DQN) | best -0.31 at 10; last -0.38 | best +0.27 at 1,800,000; last -0.88 |
+| `h100e_s1` | kept 100 decisions, 1% random decisions at the end (D-DQN) | best -0.31 at 10; last -0.38 | best +0.27 at 1,800,000; last -0.88 **chosen** |
+| `r_s0` | reference settings | best +0.06 at 70; last -0.51 | best +0.14 at 600,000; last -0.34 |
+| `r_s1` | reference settings | best +0.56 at 30; last +0.05 **chosen** | best +0.22 at 1,000,000; last -0.34 |
+
+Learning curve of the chosen C-PPO (`r_s1`), validation PnL: -0.99, +0.25, +0.56, -0.29, -0.12, +0.17, -0.67, +0.08, +0.07, +0.05.
+
+Learning curve of the chosen D-DQN (`h100e_s1`), validation PnL: -0.36, +0.01, +0.08, +0.15, -0.56, +0.14, -0.04, -1.24, +0.27, -0.88.
+
+### Tuned agents against the reference training, test dates (queue fills)
+
+| policy | 04-07* | 04-10 | 04-22 | 04-25 |
+|---|---|---|---|---|
+| C-PPO, tuned | -3.18 +- 1.36<br>2096 sh | +0.58 +- 0.40<br>74 sh | +0.07 +- 0.29<br>34 sh | -0.83 +- 1.03<br>119 sh |
+| C-PPO, reference (3 seeds) | -3.72 [-4.52, -3.13]<br>2562 sh | -0.19 [-0.55, +0.00]<br>173 sh | +0.09 [-0.16, +0.26]<br>25 sh | -0.68 [-1.07, -0.44]<br>207 sh |
+| D-DQN, tuned | -3.54 +- 1.80<br>2227 sh | -0.02 +- 0.29<br>122 sh | -0.13 +- 0.11<br>13 sh | -0.21 +- 0.18<br>139 sh |
+| D-DQN, reference (3 seeds) | -6.72 [-16.70, -1.65]<br>1437 sh | -0.42 [-1.91, +0.51]<br>47 sh | -1.69 [-2.57, -1.19]<br>15 sh | +0.43 [-0.44, +1.93]<br>64 sh |
+
+### Tuned agents against the reference training, val dates (queue fills)
+
+| policy | 03-27 | 04-02 |
+|---|---|---|
+| C-PPO, tuned | +0.49 +- 0.57<br>12 sh | +0.62 +- 0.40<br>64 sh |
+| C-PPO, reference (3 seeds) | -0.25 [-0.38, -0.11]<br>46 sh | -0.02 [-0.64, +0.34]<br>103 sh |
+| D-DQN, tuned | -0.06 +- 0.13<br>20 sh | +0.60 +- 0.65<br>61 sh |
+| D-DQN, reference (3 seeds) | +0.15 [-0.71, +0.58]<br>23 sh | -1.68 [-2.55, -1.25]<br>13 sh |
+
+### Tuned agents minus rule policies, same episodes, test dates
+
+| difference | 04-07* | 04-10 | 04-22 | 04-25 |
+|---|---|---|---|---|
+| C-PPO tuned minus `AS` | -6.03 +- 3.37 | +6.70 +- 2.21 | -1.22 +- 6.25 | -7.31 +- 5.38 |
+| C-PPO tuned minus `AS(g0.5,k1.5)` | +15.51 +- 3.51 | +3.31 +- 2.21 | -3.30 +- 4.00 | -1.42 +- 3.53 |
+| C-PPO tuned minus `Fixed(100%)` | -7.00 +- 4.99 | +0.42 +- 0.29 | +1.26 +- 1.05 | -2.40 +- 2.60 |
+| C-PPO tuned minus `Lean(15%,+2t)` | +32.28 +- 12.60 | +1.54 +- 13.60 | +1.87 +- 29.89 | -3.97 +- 15.81 |
+| C-PPO tuned minus `Random` | +12.16 +- 1.64 | +16.15 +- 1.44 | +15.36 +- 1.80 | +15.50 +- 2.15 |
+| D-DQN tuned minus `AS` | -6.39 +- 3.32 | +6.10 +- 2.26 | -1.42 +- 6.20 | -6.69 +- 5.14 |
+| D-DQN tuned minus `AS(g0.5,k1.5)` | +15.14 +- 3.83 | +2.70 +- 2.20 | -3.51 +- 4.00 | -0.81 +- 3.65 |
+| D-DQN tuned minus `Fixed(100%)` | -7.36 +- 4.88 | -0.19 +- 0.44 | +1.06 +- 1.08 | -1.78 +- 1.61 |
+| D-DQN tuned minus `Lean(15%,+2t)` | +31.92 +- 12.75 | +0.94 +- 13.58 | +1.67 +- 29.90 | -3.35 +- 15.49 |
+| D-DQN tuned minus `Random` | +11.80 +- 2.23 | +15.55 +- 1.25 | +15.16 +- 1.82 | +16.12 +- 1.89 |
 
 ### Every trained run (test dates, queue fills)
 
@@ -120,6 +159,12 @@ Per date: PnL per episode +- s.e.; shares per episode; mean quote distance from 
 | D-DQN `_s1` | 100 / 2,000,000 | -1.65 +- 1.28<br>442 sh, 5.2 t | +0.51 +- 0.40<br>6 sh, 5.3 t | -1.19 +- 1.17<br>4 sh, 5.4 t | -0.19 +- 0.19<br>28 sh, 5.4 t |
 | C-PPO `_s2` | 100 / 2,000,000 | -3.50 +- 1.26<br>2028 sh, 4.0 t | +0.00 +- 0.28<br>135 sh, 3.8 t | +0.26 +- 0.30<br>23 sh, 3.9 t | -0.44 +- 0.39<br>180 sh, 3.9 t |
 | D-DQN `_s2` | 100 / 2,000,000 | -16.70 +- 8.49<br>3241 sh, 2.3 t | -1.91 +- 2.19<br>114 sh, 2.3 t | -2.57 +- 2.59<br>36 sh, 2.4 t | +1.93 +- 3.99<br>119 sh, 2.4 t |
+| C-PPO `_tuned` | 0 / 0 | -3.18 +- 1.36<br>2096 sh, 3.8 t | +0.58 +- 0.40<br>74 sh, 3.7 t | +0.07 +- 0.29<br>34 sh, 3.6 t | -0.83 +- 1.03<br>119 sh, 3.6 t |
+| D-DQN `_tuned` | 0 / 0 | -3.54 +- 1.80<br>2227 sh, 3.9 t | -0.02 +- 0.29<br>122 sh, 3.7 t | -0.13 +- 0.11<br>13 sh, 3.6 t | -0.21 +- 0.18<br>139 sh, 3.6 t |
+| C-PPO `_tuned_lat5` | 0 / 0 | -44.25 +- 2.57<br>6013 sh, 3.7 t | -3.36 +- 1.00<br>923 sh, 3.7 t | +0.01 +- 0.78<br>288 sh, 3.6 t | -1.61 +- 1.10<br>548 sh, 3.6 t |
+| D-DQN `_tuned_lat5` | 0 / 0 | -50.51 +- 2.73<br>6344 sh, 3.9 t | -3.73 +- 0.94<br>1085 sh, 3.7 t | -0.39 +- 0.82<br>221 sh, 3.6 t | -1.38 +- 1.78<br>577 sh, 3.7 t |
+| C-PPO `_tuned_modes` | 0 / 0 | -3.18 +- 1.36<br>2096 sh, 3.8 t | +0.58 +- 0.40<br>74 sh, 3.7 t | +0.07 +- 0.29<br>34 sh, 3.6 t | -0.83 +- 1.03<br>119 sh, 3.6 t |
+| D-DQN `_tuned_modes` | 0 / 0 | -3.54 +- 1.80<br>2227 sh, 3.9 t | -0.02 +- 0.29<br>122 sh, 3.7 t | -0.13 +- 0.11<br>13 sh, 3.6 t | -0.21 +- 0.18<br>139 sh, 3.6 t |
 
 ### What the fill rule changes (test dates)
 
@@ -162,6 +207,16 @@ Same policy, same episodes, three execution assumptions. `queue` = order-level p
 |  | cross | +0.00, 0 sh | +0.00, 0 sh | +0.00, 0 sh | +0.00, 0 sh |
 |  | touch minus queue | +3.40 +- 1.20 | -0.90 +- 0.78 | -0.31 +- 0.31 | -1.91 +- 1.84 |
 |  | cross minus queue | +1.81 +- 1.10 | -0.13 +- 0.41 | +1.31 +- 1.31 | +0.44 +- 0.33 |
+| C-PPO tuned | queue | -3.18, 2096 sh | +0.58, 74 sh | +0.07, 34 sh | -0.83, 119 sh |
+|  | touch | +5.17, 1778 sh | +0.45, 47 sh | +0.38, 27 sh | -2.35, 159 sh |
+|  | cross | -0.05, 1 sh | +0.00, 0 sh | +0.00, 0 sh | -1.14, 3 sh |
+|  | touch minus queue | +8.35 +- 1.36 | -0.13 +- 0.51 | +0.31 +- 0.18 | -1.52 +- 1.17 |
+|  | cross minus queue | +3.13 +- 1.37 | -0.58 +- 0.40 | -0.07 +- 0.30 | -0.30 +- 0.22 |
+| D-DQN tuned | queue | -3.54, 2227 sh | -0.02, 122 sh | -0.13, 13 sh | -0.21, 139 sh |
+|  | touch | +8.40, 1535 sh | +0.22, 51 sh | -0.08, 23 sh | -1.65, 149 sh |
+|  | cross | -0.05, 1 sh | +0.00, 0 sh | +0.00, 0 sh | -1.14, 3 sh |
+|  | touch minus queue | +11.94 +- 3.08 | +0.24 +- 0.32 | +0.05 +- 0.04 | -1.44 +- 1.44 |
+|  | cross minus queue | +3.50 +- 1.81 | +0.02 +- 0.29 | +0.13 +- 0.12 | -0.92 +- 1.12 |
 
 ### Where queue fills come from and what happens after them (test dates)
 
@@ -197,6 +252,29 @@ Same policy, same episodes, three execution assumptions. `queue` = order-level p
 | D-DQN seed 0 | 04-10 | 21 | 0.41 / 0.58 / 0.01 | +0.93 / +0.26 / -0.13 | 0.76 | 1043 | +0.17 |
 | D-DQN seed 0 | 04-22 | 4 | 0.00 / 1.00 / 0.00 | -0.50 / -2.00 / -2.50 | 0.81 | 1367 | -1.30 |
 | D-DQN seed 0 | 04-25 | 45 | 0.45 / 0.40 / 0.15 | +1.57 / +0.31 / +0.34 | 0.78 | 974 | -0.35 |
+| C-PPO tuned | 04-07* | 2096 | 0.67 / 0.29 / 0.05 | +1.03 / +0.20 / -0.17 | 0.73 | 589 | +1.01 |
+| C-PPO tuned | 04-10 | 74 | 0.72 / 0.21 / 0.07 | +0.42 / +0.26 / +0.38 | 0.82 | 1064 | +0.73 |
+| C-PPO tuned | 04-22 | 34 | 0.66 / 0.34 / 0.00 | +0.76 / +0.46 / +1.28 | 0.87 | 1344 | +0.14 |
+| C-PPO tuned | 04-25 | 119 | 0.63 / 0.19 / 0.18 | +0.82 / +0.33 / -0.78 | 0.84 | 923 | -0.59 |
+| D-DQN tuned | 04-07* | 2227 | 0.69 / 0.27 / 0.04 | +0.95 / +0.17 / -0.18 | 0.74 | 586 | +0.91 |
+| D-DQN tuned | 04-10 | 122 | 0.77 / 0.16 / 0.07 | +0.38 / +0.11 / -0.57 | 0.82 | 1065 | +0.22 |
+| D-DQN tuned | 04-22 | 13 | 0.11 / 0.89 / 0.00 | +0.54 / -0.02 / -0.87 | 0.88 | 1340 | -0.10 |
+| D-DQN tuned | 04-25 | 139 | 0.67 / 0.17 / 0.16 | +0.65 / +0.06 / -0.23 | 0.84 | 928 | +0.07 |
+
+### Zero latency against 5 ms (test dates, queue fills)
+
+| policy | latency | 04-07* | 04-10 | 04-22 | 04-25 |
+|---|---|---|---|---|---|
+| `AS(g0.5,k1.5)` | 0 ms | -18.69 +- 3.89, through 0.18 | -2.73 +- 2.17, through 0.09 | +3.38 +- 3.90, through 0.06 | +0.59 +- 3.64, through 0.07 |
+|  | 5 ms | -96.05 +- 5.53, through 0.26 | -31.44 +- 3.50, through 0.07 | -13.00 +- 4.92, through 0.04 | -16.07 +- 4.80, through 0.05 |
+| `Fixed(100%)` | 0 ms | +3.82 +- 4.89, through 0.84 | +0.16 +- 0.17, through 1.00 | -1.19 +- 1.17, through 1.00 | +1.57 +- 1.55, through 0.80 |
+|  | 5 ms | +0.58 +- 8.31, through 0.55 | +0.16 +- 0.49, through 0.66 | -2.77 +- 1.66, through 0.67 | +1.84 +- 2.06, through 0.65 |
+| `Fixed(15%)` | 0 ms | -31.00 +- 14.10, through 0.17 | -3.55 +- 9.17, through 0.09 | -15.93 +- 10.42, through 0.07 | -6.95 +- 8.76, through 0.07 |
+|  | 5 ms | -130.14 +- 15.04, through 0.25 | -30.05 +- 11.87, through 0.09 | -20.80 +- 16.55, through 0.04 | -16.37 +- 17.04, through 0.07 |
+| `C-PPO` tuned | 0 ms | -3.18 +- 1.36, through 0.29 | +0.58 +- 0.40, through 0.21 | +0.07 +- 0.29, through 0.34 | -0.83 +- 1.03, through 0.19 |
+|  | 5 ms | -44.25 +- 2.57, through 0.31 | -3.36 +- 1.00, through 0.11 | +0.01 +- 0.78, through 0.11 | -1.61 +- 1.10, through 0.14 |
+| `D-DQN` tuned | 0 ms | -3.54 +- 1.80, through 0.27 | -0.02 +- 0.29, through 0.16 | -0.13 +- 0.11, through 0.89 | -0.21 +- 0.18, through 0.17 |
+|  | 5 ms | -50.51 +- 2.73, through 0.29 | -3.73 +- 0.94, through 0.11 | -0.39 +- 0.82, through 0.12 | -1.38 +- 1.78, through 0.10 |
 
 ## INTC
 
