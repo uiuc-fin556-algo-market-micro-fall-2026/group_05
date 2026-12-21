@@ -40,14 +40,19 @@ single haircut corrects it. Seeing this requires order-level (Level 3) data.
 | Ching-Hao Chang | 2. Queue | Queue analysis on real sessions, fill-rule comparison, tape-building performance on the shared machine |
 | Chia-Chun (Lambert) Hsu | 3. Model and evaluation | Queue-aware execution layer, integration of the RL model, training, benchmarks, performance and limitations |
 
-Biographical and contact information (each member completes their own entry before
-submission):
+Biographical and contact information:
 
-- **Amaan Khan** — _bio and contact to be added by Amaan._
-- **Ching-Hao Chang** — _bio and contact to be added by Ching-Hao._
+- **Amaan Khan** — Master of Computer Science at the University of Illinois Urbana-Champaign;
+  B.S. in Information Sciences with a minor in Computer Science at the University of Illinois
+  Urbana-Champaign (2025). Contact: [amaank3@illinois.edu](mailto:amaank3@illinois.edu).
+  GitHub: [amaank3](https://github.com/amaank3).
+- **Ching-Hao Chang** — M.S. Financial Engineering, University of Illinois
+  Urbana-Champaign (December 2026); B.B.A., National Taiwan University. Contact:
+  [cc202@illinois.edu](mailto:cc202@illinois.edu). GitHub:
+  [araschang](https://github.com/araschang).
 - **Chia-Chun (Lambert) Hsu** — M.S. Financial Engineering, University of Illinois
   Urbana-Champaign (December 2026); B.S. Computer Science, National Taiwan University
-  of Science and Technology. GitHub: `Hsu47`. _Contact to be added._
+  of Science and Technology. GitHub: `Hsu47`.
 
 Demo video: `fin556_fall2026_grp05_5_min_demo.mp4` in the course Box folder.
 
@@ -353,6 +358,13 @@ tables and the figures are committed.
 
 ## Use of AI tools
 
+- **Part 2 (queue).** Claude Code (Anthropic's coding agent) was used under the
+  student's direction: profiling and reducing the memory of tape building on the shared
+  machine, writing and testing the queue-analysis code and the plotting script, running
+  the tape builds and the analysis on the course machine, and drafting
+  `docs/queue_analysis.md`. The results and conclusions were reviewed by the student.
+  Only file names, sizes and aggregate statistics were shown to the tool; packet
+  contents and row-level records were not.
 - **Part 3 (model and evaluation).** Claude Code (Anthropic's coding agent) was used
   throughout: writing and testing the execution-integration and model code under the
   student's direction, operating the experiments on the course machine through the
@@ -362,7 +374,6 @@ tables and the figures are committed.
   those reviews. Hypotheses, experiment design choices and conclusions were decided
   and checked by the student. Only file names, sizes and aggregate statistics were
   shown to the tool; packet contents and row-level records were not.
-- **Parts 1 and 2.** _To be completed by their owners._
 
 Contributor and data-handling rules for people and AI agents are in
 [AGENTS.md](AGENTS.md).
